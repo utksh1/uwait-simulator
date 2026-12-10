@@ -7,6 +7,7 @@ const { loadConfig, saveConfig } = require('./db');
 const app = express();
 const PORT = process.env.PORT || 3002;
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || 'Ankitsin';
+const STARTED_AT = Date.now();
 
 app.use(express.json());
 app.use((req, res, next) => {
@@ -86,7 +87,47 @@ function stopSimulator() {
   return true;
 }
 
-app.get('/', (_req, res) => res.json({ status: 'ok', service: 'uwait-simulator', running: Boolean(simulatorProcess) }));
+app.get('/', (_req, res) => {
+  const profileList = Object.values(profiles);
+  const clientList = Object.values(clients);
+  const totalTicks = clientList.reduce((sum, c) => sum + Number(c.ticks || 0), 0);
+  const validImpressions = clientList.reduce((sum, c) => sum + Number(c.billing_count || 0), 0);
+  const sessionRevenueUsd = clientList.reduce((sum, c) => sum + Number(c.revenue_usd || 0), 0);
+  const primary = profileList[0] || {};
+
+  res.json({
+    status: 'ok',
+    service: 'uwait-simulator',
+    instanceName: process.env.INSTANCE_NAME || 'uwait_render',
+    running: Boolean(simulatorProcess),
+    uptimeSeconds: Math.floor((Date.now() - STARTED_AT) / 1000),
+    storage: process.env.DATABASE_URL ? 'postgres' : 'local',
+    earnings: {
+      pendingCents: primary.pendingCents ?? 0,
+      clearedCents: primary.clearedCents ?? 0,
+      lifetimeUsd: Number((primary.currentLifetimeUsd ?? 0).toFixed(4)),
+      earnedDayMicros: primary.earnedDayMicros ?? 0,
+      todayUsd: Number((primary.currentTodayUsd ?? 0).toFixed(6)),
+      sessionRevenueUsd: Number(sessionRevenueUsd.toFixed(6))
+    },
+    stats: {
+      activeWorkers: clientList.length,
+      totalTicks,
+      validImpressions
+    },
+    workers: clientList.map((c) => ({
+      name: c.name,
+      adTitle: c.adTitle,
+      ticks: c.ticks,
+      validImpressions: c.billing_count,
+      revenueUsd: c.revenue_usd,
+      lastStatus: c.lastStatus,
+      lastTickTime: c.lastTickTime
+    })),
+    recentLogs: logs.slice(-10)
+  });
+});
+
 app.get('/health', (_req, res) => res.status(200).send('ok'));
 
 app.post('/api/login', (req, res) => {
