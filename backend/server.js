@@ -45,11 +45,12 @@ function appendLog(msg) {
 function startSimulator() {
   if (simulatorProcess) return false;
   appendLog('SYSTEM: Starting uwait simulator process...');
-  simulatorProcess = fork(path.join(__dirname, 'simulator.js'), [], { silent: true });
+  const proc = fork(path.join(__dirname, 'simulator.js'), [], { silent: true });
+  simulatorProcess = proc;
 
-  simulatorProcess.stdout.on('data', (d) => appendLog(d.toString()));
-  simulatorProcess.stderr.on('data', (d) => appendLog(`ERROR: ${d.toString()}`));
-  simulatorProcess.on('message', (msg) => {
+  proc.stdout.on('data', (d) => appendLog(d.toString()));
+  proc.stderr.on('data', (d) => appendLog(`ERROR: ${d.toString()}`));
+  proc.on('message', (msg) => {
     if (!msg || typeof msg !== 'object') return;
     if (msg.type === 'client_update') {
       clients[msg.name] = {
@@ -68,9 +69,11 @@ function startSimulator() {
       };
     }
   });
-  simulatorProcess.on('exit', (code) => {
+  proc.on('exit', (code) => {
     appendLog(`SYSTEM: Simulator exited with code ${code}`);
-    simulatorProcess = null;
+    if (simulatorProcess === proc) {
+      simulatorProcess = null;
+    }
   });
   return true;
 }
