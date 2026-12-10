@@ -87,7 +87,7 @@ function stopSimulator() {
 }
 
 app.get('/', (_req, res) => res.json({ status: 'ok', service: 'uwait-simulator', running: Boolean(simulatorProcess) }));
-app.get('/health', (_req, res) => res.json({ ok: true, running: Boolean(simulatorProcess) }));
+app.get('/health', (_req, res) => res.status(200).send('ok'));
 
 app.post('/api/login', (req, res) => {
   if (req.body?.password === DASHBOARD_PASSWORD) return res.json({ success: true });

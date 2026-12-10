@@ -5,8 +5,17 @@ const API_BASE = 'https://api.uwait.co';
 const EXT_VERSION = '0.1.11';
 const UWAIT_ATTEST_KEY = '2ffa7f2c19bc23bd1ac144d3d3ba8bbbede45ade0c8802ea2b14ab81fd9dbe22';
 
+// Exact 16 topics from uwait extension topics.js (AD_TOPICS)
+const TOPICS = [
+  'productivity', 'development', 'design', 'marketing', 'sales', 'finance',
+  'data', 'ai', 'security', 'hr', 'legal', 'education', 'ecommerce',
+  'travel', 'hardware', 'media'
+];
 const SURFACES = ['chatgpt', 'claude', 'perplexity', 'gemini', 'mistral', 'copilot', 'deepseek', 'grok'];
-const TOPICS = ['coding', 'cloud', 'devtools', 'ai', 'security', 'database', 'analytics', 'productivity'];
+
+const CFG_TTL_MS = 60 * 60 * 1000; // Refresh /ads/extension-config once per hour
+const WALLET_POLL_MS = 5 * 60 * 1000; // Poll /wallet & /ads/limits every 5 mins to save bandwidth
+const PING_INTERVAL_MS = 2 * 60 * 1000; // Match extension's 2-min uwait_hb alarm
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -56,7 +65,7 @@ class TokenManager {
           cfg[this.index] = this.profile;
           await saveConfig(cfg);
         }
-        console.log(`[Auth:${this.profile.name}] ✅ Token refreshed & saved.`);
+        console.log(`[Auth:${this.profile.name}] Token refreshed & persisted.`);
         return this.accessToken;
       } catch (err) {
         console.error(`[Auth:${this.profile.name}] Refresh error:`, err.message);
@@ -92,58 +101,94 @@ class TokenManager {
   }
 }
 
-async function runVirtualClient(name, authManager, clientIndex) {
-  console.log(`[${name}] Starting uwait virtual client...`);
+async function fetchRuntimeConfig(authManager) {
+  const defaults = { cooldownMs: 25000, minVisibleMs: 2200 };
+  try {
+    const res = await authManager.apiFetch('/ads/extension-config', { method: 'GET' });
+    if (res && res.ok) {
+      const data = await res.json();
+      return {
+        cooldownMs: Number(data.cooldownMs) || defaults.cooldownMs,
+        minVisibleMs: Number(data.minVisibleMs) || defaults.minVisibleMs
+      };
+    }
+  } catch (_) {}
+  return defaults;
+}
+
+async function runCooldownScheduler(name, authManager, onSuccess) {
+  console.log(`[${name}] Starting cooldown-aligned scheduler...`);
   let ticks = 0;
   let billingCount = 0;
-  let revenueCents = 0;
-  let surfaceCursor = clientIndex;
+  let revenueMicros = 0;
+  let surfaceCursor = 0;
+
+  let runtimeCfg = await fetchRuntimeConfig(authManager);
+  let lastCfgSync = Date.now();
+  let lastImpressionAt = 0;
+
+  console.log(`[${name}] Synced config: cooldownMs=${runtimeCfg.cooldownMs}ms, minVisibleMs=${runtimeCfg.minVisibleMs}ms`);
 
   while (true) {
-    const surface = SURFACES[surfaceCursor % SURFACES.length];
-    const topic = TOPICS[Math.floor(Math.random() * TOPICS.length)];
-
     try {
+      // Refresh runtime config once per hour
+      if (Date.now() - lastCfgSync >= CFG_TTL_MS) {
+        runtimeCfg = await fetchRuntimeConfig(authManager);
+        lastCfgSync = Date.now();
+      }
+
+      // Enforce exact server cooldown + 2s safety buffer before calling /ads/serve
+      const targetCycleMs = runtimeCfg.cooldownMs + 2000 + Math.floor(Math.random() * 800);
+      const elapsedSinceImpression = Date.now() - lastImpressionAt;
+      if (lastImpressionAt > 0 && elapsedSinceImpression < targetCycleMs) {
+        await sleep(targetCycleMs - elapsedSinceImpression);
+      }
+
+      const surface = SURFACES[surfaceCursor % SURFACES.length];
+      const topic = TOPICS[Math.floor(Math.random() * TOPICS.length)];
+
       const serveRes = await authManager.apiFetch('/ads/serve', {
         method: 'POST',
         body: JSON.stringify({ surface, extVersion: EXT_VERSION, topic })
       });
 
       if (!serveRes) {
-        await sleep(15000);
+        await sleep(runtimeCfg.cooldownMs);
         continue;
       }
 
-      if (serveRes.status === 204 || serveRes.status === 400) {
-        // Rotate surface on cooldown/400/204
+      if (serveRes.status === 204 || serveRes.status === 429) {
         surfaceCursor += 1;
         if (process.send) {
           process.send({
             type: 'client_update',
             name,
-            adTitle: serveRes.status === 204 ? 'No active campaign (204)' : 'Cooldown (400)',
+            adTitle: serveRes.status === 204 ? 'No Fill (204)' : 'Rate Limit (429)',
             ticks,
             billing_count: billingCount,
-            revenue_usd: (revenueCents / 100).toFixed(6),
+            revenue_usd: (revenueMicros / 100000).toFixed(6),
             lastStatus: 'Cooldown / No Fill'
           });
         }
-        await sleep(15000);
+        await sleep(runtimeCfg.cooldownMs + 2000);
         continue;
       }
 
       if (!serveRes.ok) {
-        console.warn(`[${name}] /ads/serve [${surface}] HTTP ${serveRes.status}`);
-        await sleep(15000);
+        console.warn(`[${name}] /ads/serve [${surface}/${topic}] HTTP ${serveRes.status}`);
+        surfaceCursor += 1;
+        await sleep(runtimeCfg.cooldownMs);
         continue;
       }
 
       const ad = await serveRes.json();
-      const adTitle = ad.title || ad.sponsor || ad.opportunityId || 'Sponsored Ad';
-      console.log(`[${name}] Served ad on ${surface}: "${adTitle}"`);
+      const advertiser = ad.creative?.advertiserName || ad.opportunityId;
+      const headline = ad.creative?.headline ? ` — ${ad.creative.headline}` : '';
+      const adTitle = `${advertiser}${headline}`;
+      const rewardMicros = Number(ad.rewardMicros || 0);
 
-      // Simulate minimum visible duration (~4.5s)
-      const visibleMs = 4500 + Math.floor(Math.random() * 1500);
+      // Wait just above minVisibleMs (2.2s -> ~2.7s) to minimize dwell waste while ensuring validity
+      const visibleMs = runtimeCfg.minVisibleMs + 500 + Math.floor(Math.random() * 400);
       await sleep(visibleMs);
 
       const evRes = await authManager.apiFetch('/ads/event', {
@@ -156,16 +201,23 @@ async function runVirtualClient(name, authManager, clientIndex) {
         })
       });
 
+      lastImpressionAt = Date.now();
       ticks += 1;
-      let earned = 0;
+
+      let statusLabel = 'Sent';
       if (evRes && evRes.ok) {
         const evData = await evRes.json().catch(() => ({}));
-        earned = Number(evData.earnedCents || 0);
-        if (earned > 0) {
+        if (evData.status === 'valid') {
           billingCount += 1;
-          revenueCents += earned;
+          revenueMicros += rewardMicros;
+          statusLabel = 'Valid';
+          console.log(`[${name}] Valid impression [${surface}/${topic}]: ${advertiser} (+${rewardMicros}µ)`);
+          if (onSuccess) onSuccess(rewardMicros);
+        } else {
+          statusLabel = evData.reason || evData.status || 'Suspect';
+          console.warn(`[${name}] Impression flagged (${statusLabel}). Backing off extra 5s.`);
+          lastImpressionAt = Date.now() + 5000;
         }
-        console.log(`[${name}] Impression sent (${evRes.status}) · earned=${earned}¢`);
       }
 
       if (process.send) {
@@ -175,16 +227,15 @@ async function runVirtualClient(name, authManager, clientIndex) {
           adTitle,
           ticks,
           billing_count: billingCount,
-          revenue_usd: (revenueCents / 100).toFixed(6),
-          lastStatus: earned > 0 ? 'Billed' : 'Success'
+          revenue_usd: (revenueMicros / 100000).toFixed(6),
+          lastStatus: statusLabel
         });
       }
 
       surfaceCursor += 1;
-      await sleep(20000);
     } catch (err) {
       console.error(`[${name}] Error:`, err.message);
-      await sleep(15000);
+      await sleep(runtimeCfg.cooldownMs);
     }
   }
 }
@@ -209,14 +260,14 @@ async function start() {
           body: JSON.stringify({ version: EXT_VERSION })
         });
         if (res && res.ok) {
-          console.log(`[Fleet:${profile.name}] 💓 Heartbeat active (v${EXT_VERSION})`);
+          console.log(`[Fleet:${profile.name}] Heartbeat active (v${EXT_VERSION})`);
         }
       } catch (_) {}
     };
     sendPing();
-    setInterval(sendPing, 120000);
+    setInterval(sendPing, PING_INTERVAL_MS);
 
-    // Poll wallet & limits every 30s
+    // Poll wallet & limits every 5 minutes (low bandwidth)
     const pollWallet = async () => {
       try {
         const [walletRes, limitsRes] = await Promise.all([
@@ -236,7 +287,7 @@ async function start() {
           earnedDayMicros = Number(l.earnedDayMicros || 0);
         }
         const totalUsd = (pendingCents + clearedCents) / 100;
-        const todayUsd = earnedDayMicros / 100000; // 1 cent = 1000 micros? Actually 10000 micros? Wait: display both
+        const todayUsd = earnedDayMicros / 100000;
         console.log(`[Profile:${profile.name}] Wallet: pending=${pendingCents}¢ · cleared=${clearedCents}¢ · dayMicros=${earnedDayMicros}`);
         if (process.send) {
           process.send({
@@ -252,13 +303,10 @@ async function start() {
       } catch (_) {}
     };
     pollWallet();
-    setInterval(pollWallet, 30000);
+    setInterval(pollWallet, WALLET_POLL_MS);
 
-    const scale = Number(process.env.CLIENTS_PER_INSTANCE || profile.scale || 1);
-    for (let i = 0; i < scale; i++) {
-      await sleep(i * 1500);
-      runVirtualClient(`${profile.name}_v${i + 1}`, authManager, i);
-    }
+    // Run 1 cooldown-aligned worker per account (since cooldown is account-wide)
+    runCooldownScheduler(`${profile.name}_v1`, authManager);
   });
 }
 
