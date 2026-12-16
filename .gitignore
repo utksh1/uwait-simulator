@@ -4,3 +4,10 @@ backend/config.json
 .env
 logs/
 .DS_Store
+
+# Rust build artifacts
+rust/target/
+
+# Runtime data (contains live tokens / stats — never commit)
+config.toml
+stats.jsonl

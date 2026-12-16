@@ -1,0 +1,10 @@
+# Copy to config.toml and fill in real tokens (or run: cargo run --bin mint)
+# Per-account optional overrides: cooldownMs, minVisibleMs (milliseconds)
+
+[[account]]
+name = "uwait_account_1"
+accessToken = ""
+refreshToken = ""
+scale = 1
+# cooldownMs = 25000
+# minVisibleMs = 2200

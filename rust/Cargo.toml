@@ -1,0 +1,31 @@
+[package]
+name = "uwait-simulator"
+version = "1.0.0"
+edition = "2021"
+description = "uwait Simulator (Rust port)"
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+chrono = "0.4"
+dotenvy = "0.15"
+fastrand = "2"
+hmac = "0.12"
+hex = "0.4"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+notify = "6"
+tokio-util = "0.7"
+tower-http = { version = "0.6", features = ["cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+opt-level = 3

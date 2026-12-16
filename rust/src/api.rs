@@ -1,0 +1,270 @@
+use crate::db::ConfigStore;
+use hmac::{Hmac, Mac};
+use serde_json::Value;
+use sha2::Sha256;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc, Mutex, Semaphore};
+
+pub const API_BASE: &str = "https://api.uwait.co";
+pub const WEB_BASE: &str = "https://www.uwait.co";
+pub const EXT_VERSION: &str = "0.1.11";
+const UWAIT_ATTEST_KEY: &str =
+    "2ffa7f2c19bc23bd1ac144d3d3ba8bbbede45ade0c8802ea2b14ab81fd9dbe22";
+
+// Exact 16 topics from uwait extension topics.js (AD_TOPICS)
+pub const TOPICS: [&str; 16] = [
+    "productivity", "development", "design", "marketing", "sales", "finance", "data", "ai",
+    "security", "hr", "legal", "education", "ecommerce", "travel", "hardware", "media",
+];
+
+pub const SURFACES: [&str; 8] = [
+    "chatgpt", "claude", "perplexity", "gemini", "mistral", "copilot", "deepseek", "grok",
+];
+
+pub const CFG_TTL_MS: u64 = 60 * 60 * 1000; // Refresh /ads/extension-config once per hour
+pub const WALLET_POLL_MS: u64 = 5 * 60 * 1000; // Poll /wallet & /ads/limits every 5 mins
+pub const PING_INTERVAL_MS: u64 = 2 * 60 * 1000; // Match extension's 2-min uwait_hb alarm
+
+/// Events emitted by user tasks, consumed by the server's aggregator.
+#[derive(Debug)]
+pub enum UserEvent {
+    Log { user: Option<String>, message: String },
+    /// `client_update` message (full JSON object including "type").
+    ClientUpdate(Value),
+    /// `earnings` message (full JSON object including "type").
+    Earnings(Value),
+    /// User lifecycle status change: "running" | "stopped" | "degraded".
+    Status { user: String, status: String },
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// `x-uwait-attest` header: `<unix_ms>.<hmac-sha256 hex of unix_ms>`.
+fn uwait_attest_header() -> String {
+    let ts = now_ms().to_string();
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(UWAIT_ATTEST_KEY.as_bytes())
+        .expect("hmac key");
+    mac.update(ts.as_bytes());
+    let sig = hex::encode(mac.finalize().into_bytes());
+    format!("{ts}.{sig}")
+}
+
+pub struct TokenManager {
+    pub name: String,
+    store: Arc<ConfigStore>,
+    access_token: Mutex<Option<String>>,
+    refresh_lock: Mutex<()>,
+    client: reqwest::Client,
+    events: mpsc::UnboundedSender<UserEvent>,
+    /// Consecutive auth failures; used by the circuit breaker.
+    auth_failures: Mutex<u32>,
+    /// Caps concurrent in-flight API requests per user.
+    sem: Arc<Semaphore>,
+}
+
+/// After this many consecutive refresh failures the user is marked
+/// auth-dead and refresh attempts are skipped until tokens are updated.
+pub const AUTH_FAILURE_LIMIT: u32 = 5;
+
+impl TokenManager {
+    pub fn new(
+        name: String,
+        store: Arc<ConfigStore>,
+        client: reqwest::Client,
+        events: mpsc::UnboundedSender<UserEvent>,
+    ) -> Self {
+        Self {
+            name,
+            store,
+            access_token: Mutex::new(None),
+            refresh_lock: Mutex::new(()),
+            client,
+            events,
+            auth_failures: Mutex::new(0),
+            sem: Arc::new(Semaphore::new(2)),
+        }
+    }
+
+    /// Seed the in-memory access token from the stored profile (if any).
+    pub async fn prime_from_store(&self) {
+        if let Some(profile) = self.store.get_by_name(&self.name).await {
+            if let Some(token) = profile.access_token {
+                *self.access_token.lock().await = Some(token);
+            }
+        }
+    }
+
+    fn log(&self, message: String) {
+        let _ = self.events.send(UserEvent::Log {
+            user: Some(self.name.clone()),
+            message,
+        });
+    }
+
+    /// Log a message attributed to this user (used by worker tasks).
+    pub fn events_log(&self, message: String) {
+        self.log(message);
+    }
+
+    /// Direct access to the event channel (for non-log events like earnings).
+    pub fn events(&self) -> &mpsc::UnboundedSender<UserEvent> {
+        &self.events
+    }
+
+    /// The stored profile for this user (cooldown overrides etc.).
+    pub async fn profile(&self) -> Option<crate::db::Profile> {
+        self.store.get_by_name(&self.name).await
+    }
+
+    /// True when the auth circuit breaker is open (too many failed refreshes).
+    pub async fn auth_dead(&self) -> bool {
+        *self.auth_failures.lock().await >= AUTH_FAILURE_LIMIT
+    }
+
+    /// Re-prime tokens from the store and reset the circuit breaker.
+    /// Called on config sync so externally updated tokens auto-resume a user.
+    pub async fn reload_from_store(&self) {
+        self.prime_from_store().await;
+        *self.auth_failures.lock().await = 0;
+    }
+
+    pub async fn get_access_token(&self) -> Option<String> {
+        if let Some(t) = self.access_token.lock().await.clone() {
+            return Some(t);
+        }
+        self.refresh().await
+    }
+
+    /// Deduplicated refresh: concurrent callers wait on refresh_lock and
+    /// re-check the token, mirroring the JS refreshInFlight promise.
+    pub async fn refresh(&self) -> Option<String> {
+        let _guard = self.refresh_lock.lock().await;
+        if let Some(t) = self.access_token.lock().await.clone() {
+            return Some(t);
+        }
+
+        // Circuit breaker: don't hammer /auth/refresh with dead tokens.
+        if *self.auth_failures.lock().await >= AUTH_FAILURE_LIMIT {
+            return None;
+        }
+
+        self.log("Refreshing access token...".to_string());
+        let Some(profile) = self.store.get_by_name(&self.name).await else {
+            self.log(format!("Profile '{}' missing from config", self.name));
+            return None;
+        };
+        let Some(refresh_token) = profile.refresh_token.clone() else {
+            self.log("No refresh token".to_string());
+            return None;
+        };
+
+        let res = self
+            .client
+            .post(format!("{API_BASE}/auth/refresh"))
+            .json(&serde_json::json!({ "refreshToken": refresh_token }))
+            .send()
+            .await;
+
+        match res {
+            Ok(res) if res.status().is_success() => {
+                *self.auth_failures.lock().await = 0;
+                match res.json::<Value>().await {
+                    Ok(data) => {
+                        let Some(new_access) = data
+                            .get("accessToken")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string)
+                        else {
+                            self.log("Refresh response missing accessToken".to_string());
+                            return None;
+                        };
+
+                        let mut updated = profile.clone();
+                        updated.access_token = Some(new_access.clone());
+                        if let Some(rt) = data.get("refreshToken").and_then(|v| v.as_str()) {
+                            updated.refresh_token = Some(rt.to_string());
+                        }
+                        *self.access_token.lock().await = Some(new_access.clone());
+                        if let Err(err) = self.store.update_by_name(&self.name, updated).await {
+                            self.log(format!("Failed to persist tokens: {err}"));
+                        }
+                        self.log("Token refreshed & persisted.".to_string());
+                        Some(new_access)
+                    }
+                    Err(err) => {
+                        self.log(format!("Refresh JSON error: {err}"));
+                        None
+                    }
+                }
+            }
+            Ok(res) => {
+                let mut failures = self.auth_failures.lock().await;
+                *failures += 1;
+                if *failures == AUTH_FAILURE_LIMIT {
+                    let _ = self.events.send(UserEvent::Status {
+                        user: self.name.clone(),
+                        status: "auth_dead".to_string(),
+                    });
+                }
+                self.log(format!("Refresh failed ({})", res.status()));
+                None
+            }
+            Err(err) => {
+                self.log(format!("Refresh error: {err}"));
+                None
+            }
+        }
+    }
+
+    /// Authenticated API call with `x-uwait-attest` header and one 401 retry.
+    /// Returns Ok(None) when no access token is available.
+    pub async fn api_fetch(
+        &self,
+        endpoint: &str,
+        method: reqwest::Method,
+        body: Option<Value>,
+    ) -> Result<Option<reqwest::Response>, reqwest::Error> {
+        let Some(token) = self.get_access_token().await else {
+            return Ok(None);
+        };
+
+        let url = format!("{API_BASE}{endpoint}");
+
+        let res = self.send_once(method.clone(), &url, body.clone(), &token).await?;
+        if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+            *self.access_token.lock().await = None;
+            let Some(new_token) = self.refresh().await else {
+                return Ok(Some(res));
+            };
+            return Ok(Some(self.send_once(method, &url, body, &new_token).await?));
+        }
+        Ok(Some(res))
+    }
+
+    /// Single request attempt, bounded by the per-user concurrency semaphore.
+    async fn send_once(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        body: Option<Value>,
+        token: &str,
+    ) -> Result<reqwest::Response, reqwest::Error> {
+        let _permit = self.sem.acquire().await.expect("semaphore closed");
+        let mut req = self
+            .client
+            .request(method, url)
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("x-uwait-attest", uwait_attest_header());
+        if let Some(b) = &body {
+            req = req.json(b);
+        }
+        req.send().await
+    }
+}

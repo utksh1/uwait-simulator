@@ -1,0 +1,568 @@
+use axum::{
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{delete, get, post},
+    Json, Router,
+};
+use notify::{RecursiveMode, Watcher};
+use serde_json::{json, Value};
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, Mutex};
+use tower_http::cors::{Any, CorsLayer};
+use uwait_simulator::api::UserEvent;
+use uwait_simulator::db::{self, ConfigStore, Profile};
+use uwait_simulator::users::UserManager;
+
+#[derive(Clone)]
+struct AppState {
+    inner: Arc<Mutex<AppInner>>,
+    manager: Arc<UserManager>,
+    dashboard_password: Arc<String>,
+    instance_name: String,
+}
+
+struct AppInner {
+    logs: VecDeque<Value>,
+    clients: HashMap<String, Value>,
+    profiles: HashMap<String, Value>,
+    user_status: HashMap<String, String>,
+}
+
+impl AppInner {
+    fn new() -> Self {
+        Self {
+            logs: VecDeque::new(),
+            clients: HashMap::new(),
+            profiles: HashMap::new(),
+            user_status: HashMap::new(),
+        }
+    }
+
+    fn append_log(&mut self, msg: &str) {
+        for line in msg.lines().filter(|l| !l.trim().is_empty()) {
+            self.logs.push_back(json!({
+                "time": chrono::Local::now().format("%H:%M:%S").to_string(),
+                "message": line,
+            }));
+            if self.logs.len() > 200 {
+                self.logs.pop_front();
+            }
+        }
+    }
+}
+
+async fn handle_event(state: &AppState, event: UserEvent) {
+    match event {
+        UserEvent::Log { user, message } => {
+            let line = match user {
+                Some(u) => format!("[{u}] {message}"),
+                None => message,
+            };
+            tracing::info!("{line}");
+            state.inner.lock().await.append_log(&line);
+        }
+        UserEvent::ClientUpdate(msg) => {
+            let name = msg
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut entry = msg;
+            entry["lastTickTime"] = json!(chrono::Local::now().format("%H:%M:%S").to_string());
+            entry["updatedAt"] = json!(chrono::Utc::now().to_rfc3339());
+            state.inner.lock().await.clients.insert(name, entry);
+        }
+        UserEvent::Earnings(msg) => {
+            // Persist earnings events (append-only JSONL) so stats survive restarts.
+            if let Ok(line) = serde_json::to_string(&msg) {
+                append_stats_line(&line);
+            }
+            let name = msg
+                .get("profileName")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            state.inner.lock().await.profiles.insert(
+                name.clone(),
+                json!({
+                    "name": name,
+                    "currentTodayUsd": msg.get("todayUsd").cloned().unwrap_or(json!(0)),
+                    "currentLifetimeUsd": msg.get("lifetimeUsd").cloned().unwrap_or(json!(0)),
+                    "pendingCents": msg.get("pendingCents").cloned().unwrap_or(json!(0)),
+                    "clearedCents": msg.get("clearedCents").cloned().unwrap_or(json!(0)),
+                    "earnedDayMicros": msg.get("earnedDayMicros").cloned().unwrap_or(json!(0)),
+                }),
+            );
+        }
+        UserEvent::Status { user, status } => {
+            let mut inner = state.inner.lock().await;
+            inner.user_status.insert(user.clone(), status.clone());
+            if status == "degraded" || status == "auth_dead" {
+                inner.append_log(&format!("SYSTEM: user '{user}' is {status}"));
+            }
+        }
+    }
+}
+
+fn stats_path() -> std::path::PathBuf {
+    std::env::var("UWAIT_STATS_PATH")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::path::PathBuf::from("stats.jsonl"))
+}
+
+/// Append one stats line, rotating the file when it exceeds ~2MB
+/// (keeps the newest ~5000 lines).
+fn append_stats_line(line: &str) {
+    use std::io::Write;
+    let path = stats_path();
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 2 * 1024 * 1024 {
+            if let Ok(contents) = std::fs::read_to_string(&path) {
+                let tail: Vec<&str> = contents.lines().rev().take(5000).collect();
+                let mut tail = tail;
+                tail.reverse();
+                let _ = std::fs::write(&path, tail.join("\n") + "\n");
+            }
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// Replay persisted earnings events on boot (latest snapshot per user wins).
+async fn load_persisted_stats(state: &AppState) {
+    let Ok(contents) = std::fs::read_to_string(stats_path()) else {
+        return;
+    };
+    let mut latest: HashMap<String, Value> = HashMap::new();
+    for line in contents.lines() {
+        if let Ok(msg) = serde_json::from_str::<Value>(line) {
+            if msg.get("type").and_then(|v| v.as_str()) == Some("earnings") {
+                if let Some(name) = msg.get("profileName").and_then(|v| v.as_str()) {
+                    latest.insert(name.to_string(), msg);
+                }
+            }
+        }
+    }
+    let mut inner = state.inner.lock().await;
+    for (name, msg) in latest {
+        inner.profiles.insert(
+            name.clone(),
+            json!({
+                "name": name,
+                "currentTodayUsd": msg.get("todayUsd").cloned().unwrap_or(json!(0)),
+                "currentLifetimeUsd": msg.get("lifetimeUsd").cloned().unwrap_or(json!(0)),
+                "pendingCents": msg.get("pendingCents").cloned().unwrap_or(json!(0)),
+                "clearedCents": msg.get("clearedCents").cloned().unwrap_or(json!(0)),
+                "earnedDayMicros": msg.get("earnedDayMicros").cloned().unwrap_or(json!(0)),
+            }),
+        );
+    }
+}
+
+fn authorized(headers: &HeaderMap, password: &str) -> bool {
+    if password.is_empty() {
+        return true;
+    }
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.strip_prefix("Bearer ") == Some(password))
+        .unwrap_or(false)
+}
+
+fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
+    if authorized(headers, &state.dashboard_password) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+async fn root(State(state): State<AppState>) -> Json<Value> {
+    let running = state.manager.is_running().await;
+    Json(json!({
+        "status": "ok",
+        "service": "uwait-simulator",
+        "running": running,
+    }))
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+#[derive(serde::Deserialize)]
+struct LoginBody {
+    password: Option<String>,
+}
+
+async fn login(State(state): State<AppState>, Json(body): Json<LoginBody>) -> impl IntoResponse {
+    if body.password.as_deref() == Some(state.dashboard_password.as_str()) {
+        return (StatusCode::OK, Json(json!({ "success": true })));
+    }
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({ "error": "Invalid password" })),
+    )
+}
+
+async fn api_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    let inner = state.inner.lock().await;
+    let users = state.manager.users().await;
+    let config_profiles = state.manager.store_all().await;
+    Ok(Json(json!({
+        "running": state.manager.is_running().await,
+        "instanceName": state.instance_name,
+        "configProfiles": config_profiles,
+        "users": users,
+        "profiles": inner.profiles.values().collect::<Vec<_>>(),
+        "clients": inner.clients.values().collect::<Vec<_>>(),
+        "logs": inner.logs.iter().collect::<Vec<_>>(),
+    })))
+}
+
+async fn api_start(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    state.manager.start_all().await;
+    Ok(Json(json!({ "success": true })))
+}
+
+async fn api_stop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    state.manager.stop_all().await;
+    Ok(Json(json!({ "success": true })))
+}
+
+async fn api_clear_logs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    state.inner.lock().await.logs.clear();
+    Ok(Json(json!({ "success": true })))
+}
+
+/// Prometheus-style metrics endpoint.
+async fn api_metrics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], String), StatusCode> {
+    check_auth(&state, &headers)?;
+    let inner = state.inner.lock().await;
+    let mut out = String::with_capacity(4096);
+    out.push_str("# HELP uwait_user_running Whether the user actor is running.\n# TYPE uwait_user_running gauge\n");
+    for (name, status) in &inner.user_status {
+        out.push_str(&format!(
+            "uwait_user_running{{user=\"{name}\",status=\"{status}\"}} 1\n"
+        ));
+    }
+    out.push_str("# HELP uwait_ticks_total Scheduler ticks per user.\n# TYPE uwait_ticks_total counter\n");
+    out.push_str("# HELP uwait_impressions_total Valid impressions per user.\n# TYPE uwait_impressions_total counter\n");
+    out.push_str("# HELP uwait_revenue_micros_total Revenue in micros per user.\n# TYPE uwait_revenue_micros_total counter\n");
+    for (name, c) in &inner.clients {
+        let ticks = c.get("ticks").and_then(|v| v.as_u64()).unwrap_or(0);
+        let billing = c.get("billing_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let rev = c.get("revenueMicros").and_then(|v| v.as_u64()).unwrap_or(0);
+        out.push_str(&format!("uwait_ticks_total{{user=\"{name}\"}} {ticks}\n"));
+        out.push_str(&format!("uwait_impressions_total{{user=\"{name}\"}} {billing}\n"));
+        out.push_str(&format!("uwait_revenue_micros_total{{user=\"{name}\"}} {rev}\n"));
+    }
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+        out,
+    ))
+}
+
+async fn api_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    let profiles: Vec<Profile> =
+        serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    state.manager.replace_config(profiles).await;
+    Ok(Json(json!({ "success": true })))
+}
+
+// ---------- per-user endpoints ----------
+
+async fn api_users(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    Ok(Json(json!({ "users": state.manager.users().await })))
+}
+
+async fn user_action(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    action: &str,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    let ok = match action {
+        "start" => state.manager.start_user(&name).await,
+        "stop" => state.manager.stop_user(&name).await,
+        "restart" => state.manager.restart_user(&name).await,
+        _ => return Err(StatusCode::BAD_REQUEST),
+    };
+    Ok(Json(json!({ "success": ok })))
+}
+
+async fn api_user_start(
+    state: State<AppState>,
+    headers: HeaderMap,
+    path: Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    user_action(state, headers, path, "start").await
+}
+
+async fn api_user_stop(
+    state: State<AppState>,
+    headers: HeaderMap,
+    path: Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    user_action(state, headers, path, "stop").await
+}
+
+async fn api_user_restart(
+    state: State<AppState>,
+    headers: HeaderMap,
+    path: Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    user_action(state, headers, path, "restart").await
+}
+
+#[derive(serde::Deserialize)]
+struct AddUserBody {
+    name: Option<String>,
+    #[serde(rename = "accessToken")]
+    access_token: Option<String>,
+    #[serde(rename = "refreshToken")]
+    refresh_token: Option<String>,
+    scale: Option<u32>,
+}
+
+async fn api_user_add(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<AddUserBody>,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    let name = body.name.unwrap_or_else(|| {
+        let suffix = uwait_simulator::api::now_ms().to_string();
+        format!("uwait_account_{}", &suffix[suffix.len() - 4..])
+    });
+    let profile = Profile {
+        name,
+        access_token: body.access_token,
+        refresh_token: body.refresh_token,
+        scale: body.scale.unwrap_or(3),
+        cooldown_ms: None,
+        min_visible_ms: None,
+    };
+    match state.manager.add_account(profile).await {
+        Ok(name) => Ok(Json(json!({ "success": true, "name": name }))),
+        Err(err) => Ok(Json(json!({ "success": false, "error": err }))),
+    }
+}
+
+async fn api_user_remove(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers)?;
+    let ok = state.manager.remove_account(&name).await;
+    Ok(Json(json!({ "success": ok })))
+}
+
+/// Watch config.toml (and its parent dir, since saves are atomic renames)
+/// and live-sync users when the file changes externally — e.g. hand edits
+/// or `mint` appending an account.
+fn spawn_config_watcher(
+    manager: Arc<UserManager>,
+    store: Arc<ConfigStore>,
+    events: mpsc::UnboundedSender<UserEvent>,
+) {
+    let path = db::config_path();
+    let watch_dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    let file_name = path.file_name().map(|n| n.to_os_string());
+    let Some(file_name) = file_name else { return };
+
+    let (debounce_tx, mut debounce_rx) = mpsc::unbounded_channel::<()>();
+    let mut watcher = match notify::recommended_watcher(
+        move |res: Result<notify::Event, notify::Error>| {
+            if let Ok(ev) = res {
+                if ev.paths
+                    .iter()
+                    .any(|p| p.file_name() == Some(file_name.as_os_str()))
+                {
+                    let _ = debounce_tx.send(());
+                }
+            }
+        },
+    ) {
+        Ok(w) => w,
+        Err(err) => {
+            tracing::warn!("CONFIG WATCHER: failed to create watcher: {err}");
+            return;
+        }
+    };
+    if let Err(err) = watcher.watch(&watch_dir, RecursiveMode::NonRecursive) {
+        tracing::warn!("CONFIG WATCHER: failed to watch {}: {err}", watch_dir.display());
+        return;
+    }
+
+    tokio::spawn(async move {
+        let _watcher = watcher; // keep alive for the task's lifetime
+        while debounce_rx.recv().await.is_some() {
+            // Debounce: saves produce multiple fs events (tmp write + rename)
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            while debounce_rx.try_recv().is_ok() {}
+
+            let profiles = db::load_config().await;
+            let count = profiles.len();
+            store.set_all(profiles).await;
+            manager.sync().await;
+            let _ = events.send(UserEvent::Log {
+                user: None,
+                message: format!("config.toml changed; synced {count} account(s)"),
+            });
+        }
+    });
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt::init();
+    let _ = dotenvy::dotenv();
+
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(3002);
+    let dashboard_password = std::env::var("DASHBOARD_PASSWORD")
+        .unwrap_or_else(|_| "Ankitsin".to_string());
+    let instance_name = std::env::var("INSTANCE_NAME")
+        .unwrap_or_else(|_| "uwait_render".to_string());
+
+    let store = Arc::new(ConfigStore::load().await);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let events_tx = tx.clone();
+
+    // Shared HTTP client: connection pooling + HTTP/2 across all users.
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .pool_max_idle_per_host(32)
+        .build()
+        .expect("failed to build HTTP client");
+
+    let manager = Arc::new(UserManager::new(store.clone(), client, tx));
+
+    let state = AppState {
+        inner: Arc::new(Mutex::new(AppInner::new())),
+        manager: manager.clone(),
+        dashboard_password: Arc::new(dashboard_password),
+        instance_name,
+    };
+
+    // Event aggregator: user task events -> dashboard state
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                handle_event(&state, event).await;
+            }
+        });
+    }
+
+    // Live-reload config.toml on external edits
+    spawn_config_watcher(manager.clone(), store.clone(), events_tx);
+
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::CONTENT_TYPE,
+        ]);
+
+    let app = Router::new()
+        .route("/", get(root))
+        .route("/health", get(health))
+        .route("/api/login", post(login))
+        .route("/api/status", get(api_status))
+        .route("/api/start", post(api_start))
+        .route("/api/stop", post(api_stop))
+        .route("/api/clear-logs", post(api_clear_logs))
+        .route("/api/config", post(api_config))
+        .route("/api/metrics", get(api_metrics))
+        .route("/api/users", get(api_users).post(api_user_add))
+        .route("/api/users/{name}/start", post(api_user_start))
+        .route("/api/users/{name}/stop", post(api_user_stop))
+        .route("/api/users/{name}/restart", post(api_user_restart))
+        .route("/api/users/{name}", delete(api_user_remove))
+        .layer(cors)
+        .with_state(state.clone());
+
+    // Replay persisted earnings stats from previous runs
+    load_persisted_stats(&state).await;
+
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .expect("failed to bind port");
+    println!("\nuwait Simulator Backend live at http://localhost:{port}\n");
+
+    // Boot: sync users from config.toml (starts all configured accounts)
+    let cfg = store.all().await;
+    if cfg.is_empty() {
+        println!("SYSTEM: No accounts in config. Set UWAIT_CONFIG_JSON or add via /api/users.");
+    } else {
+        manager.sync().await;
+        println!("SYSTEM: Started {} user(s) from config.", cfg.len());
+    }
+
+    // Keep-alive self-ping on Render if RENDER_EXTERNAL_URL is set
+    if let Ok(base) = std::env::var("RENDER_EXTERNAL_URL") {
+        tokio::spawn(async move {
+            let client = reqwest::Client::new();
+            loop {
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                let _ = client.get(format!("{base}/health")).send().await;
+            }
+        });
+    }
+
+    axum::serve(listener, app).await.expect("server error");
+}
