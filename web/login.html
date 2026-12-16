@@ -1,21 +1,293 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Sign in · uwait</title>
-<link rel="stylesheet" href="styles.css">
+<style>
+* { box-sizing: border-box; }
+:root {
+  --ink: #202251;
+  --muted: #747889;
+  --primary: #3430bd;
+  --mint: #5be6c7;
+}
+body {
+  margin: 0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  background: #fcfbf9;
+  color: var(--ink);
+}
+.auth {
+  display: grid;
+  grid-template-columns: 45% 55%;
+  min-height: 100vh;
+  min-height: 100svh;
+}
+.art {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-start;
+  padding: 48px 64px;
+  background: radial-gradient(ellipse at 0 83%, #1b999e 0, transparent 52%),
+              radial-gradient(ellipse at 110% 90%, #a269fa 0, transparent 48%),
+              linear-gradient(145deg,#21215c 0%,#252a80 49%,#5140ce 100%);
+}
+.art::before {
+  content: "";
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  background-image: linear-gradient(rgba(255,255,255,.075) 1px,transparent 1px),
+                    linear-gradient(90deg,rgba(255,255,255,.075) 1px,transparent 1px);
+  background-size: 42px 42px;
+  mask-image: radial-gradient(ellipse at 55% 54%, black, transparent 85%);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 20px;
+  color: #fff;
+  font-size: clamp(28px,3vw,44px);
+  font-weight: 780;
+  letter-spacing: -1.5px;
+  z-index: 1;
+}
+.diamond {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 3px solid currentColor;
+  transform: rotate(45deg);
+  flex: 0 0 32px;
+}
+.diamond::before {
+  content: "";
+  width: 19px;
+  height: 19px;
+  background: var(--mint);
+}
+.glass {
+  position: absolute;
+  z-index: -1;
+  border: 1.5px solid rgba(215,249,255,.64);
+  border-radius: 72px;
+  box-shadow: inset 0 1px 18px rgba(255,255,255,.18), 0 30px 70px rgba(18,21,76,.16);
+}
+.glass.one {
+  width: 94%;
+  height: 43%;
+  top: 12%;
+  left: 56%;
+  transform: skewY(-20deg);
+  background: linear-gradient(130deg,rgba(116,220,255,.80),rgba(100,71,227,.70) 60%,rgba(127,118,247,.33));
+}
+.glass.two {
+  width: 57%;
+  height: 47%;
+  top: 37%;
+  left: 30%;
+  transform: skewY(18deg);
+  background: linear-gradient(150deg,rgba(115,170,255,.38),rgba(98,229,229,.36) 55%,rgba(168,152,255,.55));
+  backdrop-filter: blur(12px);
+}
+.glass.three {
+  width: 112%;
+  height: 49%;
+  top: 59%;
+  left: -42%;
+  transform: skewY(-20deg);
+  background: linear-gradient(140deg,rgba(85,244,215,.94),rgba(79,207,224,.55) 45%,rgba(118,125,255,.65));
+  backdrop-filter: blur(14px);
+}
+.content {
+  display: grid;
+  position: relative;
+  isolation: isolate;
+  place-items: center;
+  overflow: hidden;
+  padding: 64px 48px;
+  background: #fcfbf9;
+}
+.content::before, .content::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 70%;
+  height: 28%;
+  background: linear-gradient(135deg,rgba(94,225,190,.22),rgba(94,225,190,.035));
+  border-radius: 50%;
+  pointer-events: none;
+}
+.content::before { top: -15%; right: -24%; transform: rotate(32deg); }
+.content::after { bottom: -19%; right: -7%; transform: rotate(-19deg); }
+.form-wrap { width: min(100%, 500px); }
+.form-header { text-align: center; margin-bottom: 42px; }
+.form-header .diamond { display: inline-grid; margin-bottom: 26px; width: 39px; height: 39px; color: #373283; }
+.form-header .diamond::before { width: 22px; height: 22px; }
+h1 { margin: 0; font-size: clamp(32px, 4vw, 50px); line-height: 1.13; font-weight: 780; letter-spacing: -1.8px; }
+.form-header p { margin: 14px 0 0; color: var(--muted); font-size: 19px; }
+label { display: block; margin-bottom: 10px; font-size: 16px; font-weight: 650; }
+.password-box { position: relative; }
+input {
+  width: 100%;
+  height: 60px;
+  border: 1.5px solid #d1d1dc;
+  border-radius: 13px;
+  background: #fff;
+  color: var(--ink);
+  padding: 0 57px 0 20px;
+  font: inherit;
+  font-size: 17px;
+}
+input:focus { border-color: #5650d2; outline: 3px solid #3430bd17; }
+button { font: inherit; cursor: pointer; }
+.eye {
+  background: transparent;
+  border: 0;
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 43px;
+  height: 43px;
+  display: grid;
+  place-items: center;
+  color: #777a90;
+  border-radius: 10px;
+}
+.eye:hover { background: #f1f0f8; }
+.eye-icon {
+  display: block;
+  position: relative;
+  width: 21px;
+  height: 15px;
+  border: 2px solid currentColor;
+  border-radius: 70% 30% 70% 30%;
+  transform: rotate(45deg);
+}
+.eye-icon::before {
+  content: "";
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  top: 3px;
+  left: 6px;
+}
+.eye[aria-pressed="true"] .eye-icon::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  top: -5px;
+  height: 22px;
+  border-left: 2px solid currentColor;
+}
+.signin, .passkey {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  height: 60px;
+  border-radius: 13px;
+  font-weight: 700;
+  font-size: 17px;
+}
+.signin {
+  margin-top: 28px;
+  background: var(--primary);
+  color: white;
+  border: 1px solid var(--primary);
+  box-shadow: 0 10px 20px rgba(52,48,189,.17);
+}
+.signin:disabled, .passkey:disabled { cursor: default; }
+.divider { display: flex; align-items: center; gap: 18px; margin: 31px 0; color: var(--muted); font-weight: 500; }
+.divider::before,.divider::after { content: ""; height: 1px; flex: 1; background: #d9d9e3; }
+.passkey {
+  background: transparent;
+  border: 1.5px solid #827bdd;
+  color: #282479;
+}
+.key-icon {
+  display: inline-block;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  transform: rotate(-44deg);
+  margin-right: 8px;
+}
+.key-icon::after {
+  content: "";
+  position: absolute;
+  left: -14px;
+  top: 4px;
+  width: 12px;
+  height: 5px;
+  border: 2px solid currentColor;
+  border-right: 0;
+  border-radius: 2px 0 0 2px;
+}
+.msg { text-align: center; font-size: 14px; margin-top: 16px; min-height: 20px; }
+.msg.err { color: #c0392b; }
+@media (max-width: 800px) {
+  .auth { grid-template-columns: 1fr; }
+  .art { min-height: 185px; padding: 28px 30px; }
+  .art .glass.one { left: 45%; top: -35%; height: 160%; width: 70%; }
+  .art .glass.two { left: 35%; top: 22%; height: 145%; width: 40%; }
+  .art .glass.three { left: 1%; top: 55%; height: 125%; width: 60%; }
+  .content { min-height: calc(100svh - 185px); padding: 52px 25px; }
+  .form-header { margin-bottom: 32px; }
+  .form-header p { font-size: 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  button,input { transition: background .15s, border-color .15s, box-shadow .15s; }
+}
+</style>
 </head>
 <body>
-<main class="login"><section class="panel login-card">
-<a class="brand" href="index.html"><span class="brand-mark">≋</span>uwait</a>
-<h1>Welcome back</h1>
-<p class="subtitle">Sign in to access your dashboard.</p>
-<label class="field">Password<input type="password" id="pw" placeholder="Dashboard password" autocomplete="current-password"></label>
-<button class="button primary" id="btnLogin">Sign in</button>
-<button class="button" id="btnPasskey">🔐 Sign in with passkey</button>
-<p class="msg" id="loginMsg"></p>
-</section></main>
+<main class="auth">
+  <section class="art" aria-label="uwait">
+    <div class="brand"><span class="diamond" aria-hidden="true"></span>uwait</div>
+    <div class="glass one" aria-hidden="true"></div>
+    <div class="glass two" aria-hidden="true"></div>
+    <div class="glass three" aria-hidden="true"></div>
+  </section>
+  <section class="content">
+    <div class="form-wrap">
+      <header class="form-header">
+        <span class="diamond" aria-hidden="true"></span>
+        <h1>Sign in to uwait</h1>
+        <p>Access your dashboard</p>
+      </header>
+      <label for="pw">Dashboard password</label>
+      <div class="password-box">
+        <input id="pw" type="password" placeholder="Enter your password" autocomplete="current-password">
+        <button class="eye" id="toggle" type="button" aria-label="Show password" aria-pressed="false"><span class="eye-icon" aria-hidden="true"></span></button>
+      </div>
+      <button class="signin" id="btnLogin" type="button">Sign in</button>
+      <div class="divider">or</div>
+      <button class="passkey" id="btnPasskey" type="button"><span class="key-icon" aria-hidden="true"></span>Sign in with passkey</button>
+      <p class="msg" id="loginMsg"></p>
+    </div>
+  </section>
+</main>
+<script>
+const password = document.getElementById("pw");
+const toggle = document.getElementById("toggle");
+toggle.addEventListener("click", () => {
+  const visible = password.type === "password";
+  password.type = visible ? "text" : "password";
+  toggle.setAttribute("aria-label", visible ? "Hide password" : "Show password");
+  toggle.setAttribute("aria-pressed", String(visible));
+});
+</script>
 <script src="app.js"></script>
 </body>
 </html>
