@@ -134,26 +134,35 @@ ${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Sta
 ${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Status</th><th>Scale</th><th>Last activity</th></tr></thead><tbody>${names.map(n => `<tr><td class="mono">${esc(n)}</td><td>${statusPill(um[n]?.status || 'stopped')}</td><td>${um[n]?.scale ?? '—'}</td><td class="mono">${esc(cm[n]?.lastTickTime || '—')}</td></tr>`).join('')}</tbody></table></div>` : emptyState('♙','gray','No accounts to display')}</section>
 </div>`;
   $('main').innerHTML = html;
-  $('btnStartAll')?.addEventListener('click', async () => { await api('/api/start',{method:'POST'}); setTimeout(refresh,800); });
-  $('btnStopAll')?.addEventListener('click', async () => { await api('/api/stop',{method:'POST'}); setTimeout(refresh,800); });
+  $('btnStartAll')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; await api('/api/start',{method:'POST'}); setTimeout(refresh,800); });
+  $('btnStopAll')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; await api('/api/stop',{method:'POST'}); setTimeout(refresh,800); });
   $('btnAdd')?.addEventListener('click', () => { const f=$('addForm'); f.style.display = f.style.display==='none'?'block':'none'; });
   $('btnAddGo')?.addEventListener('click', addUser);
+}
+
+const _busy = new Set();
+async function guarded(key, fn) {
+  if (_busy.has(key)) return;
+  _busy.add(key);
+  try { await fn(); } finally { _busy.delete(key); }
 }
 
 async function addUser() {
   const msg = $('addMsg');
   const body = { name: $('nuName').value || undefined, refreshToken: $('nuRt').value, accessToken: $('nuAt').value || undefined };
   if (!body.refreshToken) { msg.className='msg err'; msg.textContent='refreshToken is required'; return; }
-  msg.className='msg'; msg.textContent='adding…';
-  try {
-    const d = await api('/api/users', { method:'POST', body: JSON.stringify(body) });
-    if (d.success) { msg.className='msg ok'; msg.textContent='added: ' + d.name; $('nuName').value=$('nuRt').value=$('nuAt').value=''; setTimeout(refresh, 800); }
-    else { msg.className='msg err'; msg.textContent='error: ' + (d.error || 'failed'); }
-  } catch(e) { msg.className='msg err'; msg.textContent='request failed'; }
+  await guarded('add', async () => {
+    msg.className='msg'; msg.textContent='adding…';
+    try {
+      const d = await api('/api/users', { method:'POST', body: JSON.stringify(body) });
+      if (d.success) { msg.className='msg ok'; msg.textContent='added: ' + d.name; $('nuName').value=$('nuRt').value=$('nuAt').value=''; setTimeout(refresh, 800); }
+      else { msg.className='msg err'; msg.textContent='error: ' + (d.error || 'failed'); }
+    } catch(e) { msg.className='msg err'; msg.textContent='request failed'; }
+  });
 }
 
-async function userAct(n, a) { await api(`/api/users/${encodeURIComponent(n)}/${a}`, {method:'POST'}); setTimeout(refresh, 700); }
-async function userDel(n) { if (!confirm(`Remove account "${n}" and delete its stats?`)) return; await api(`/api/users/${encodeURIComponent(n)}`, {method:'DELETE'}); refresh(); }
+async function userAct(n, a) { await guarded(n + ':' + a, async () => { await api(`/api/users/${encodeURIComponent(n)}/${a}`, {method:'POST'}); }); setTimeout(refresh, 700); }
+async function userDel(n) { if (!confirm(`Remove account "${n}" and delete its stats?`)) return; await guarded('del:' + n, async () => { await api(`/api/users/${encodeURIComponent(n)}`, {method:'DELETE'}); }); refresh(); }
 
 function renderEarnings() {
   const t = totals();
@@ -187,7 +196,7 @@ ${logs.length ? `<div class="table-wrap"><table><thead><tr><th style="width:90px
     return `<tr><td class="mono">${esc(l.time||'')}</td><td><span class="pill ${level==='warn'?'degraded':'running'}">${level}</span></td><td class="mono">${esc(lm?lm[1]:'system')}</td><td class="log-msg">${esc(m)}</td></tr>`;
   }).join('')}</tbody></table></div>` : emptyState('▤','amber','No logs yet')}</section>`;
   $('main').innerHTML = html;
-  $('btnClear')?.addEventListener('click', async () => { await api('/api/clear-logs',{method:'POST'}); refresh(); });
+  $('btnClear')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; await api('/api/clear-logs',{method:'POST'}); refresh(); });
 }
 
 function renderSettings() {
@@ -200,7 +209,7 @@ function renderSettings() {
 <div class="settings-row"><div><strong>Metrics</strong><p>Prometheus-format metrics for scraping.</p></div><a class="button" href="/api/metrics" target="_blank">Open /api/metrics</a></div>
 </section>`;
   $('main').innerHTML = html;
-  $('btnClear')?.addEventListener('click', async () => { await api('/api/clear-logs',{method:'POST'}); refresh(); });
+  $('btnClear')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; await api('/api/clear-logs',{method:'POST'}); refresh(); });
 }
 
 /* ---------- passkey (WebAuthn) ---------- */
@@ -251,7 +260,7 @@ function renderSecurity() {
 <div class="settings-row"><div><strong>Session</strong><p>Passkey sessions last 24h. Password logins use the password itself as the token.</p></div><button class="button" id="btnLogout">Log out</button></div>
 <p class="msg" id="pkMsg"></p></section>`;
   $('main').innerHTML = html;
-  $('btnPk')?.addEventListener('click', registerPasskey);
+  $('btnPk')?.addEventListener('click', () => guarded('pkreg', registerPasskey));
   $('btnLogout')?.addEventListener('click', () => { localStorage.removeItem('uwait_token'); location.href='login.html'; });
 }
 
@@ -289,7 +298,7 @@ if (PAGE === 'login.html') {
     $('btnLogin')?.addEventListener('click', doLogin);
     $('pw')?.addEventListener('keydown', e => { if (e.key==='Enter') doLogin(); });
     if (!navigator.credentials) { const b=$('btnPasskey'); if(b) b.style.display='none'; }
-    $('btnPasskey')?.addEventListener('click', passkeyLogin);
+    $('btnPasskey')?.addEventListener('click', () => guarded('pklogin', passkeyLogin));
   });
 } else if (!TOKEN) {
   location.href = 'login.html';

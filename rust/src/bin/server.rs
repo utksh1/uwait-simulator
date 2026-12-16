@@ -448,19 +448,42 @@ async fn api_user_add(
 ) -> Result<Json<Value>, StatusCode> {
     check_auth(&state, &headers).await?;
 
-    // Resolve an access token: use the provided one, or refresh via refreshToken.
+    // Verify credentials against uwait BEFORE adding — reject bad tokens.
     let mut access_token = body.access_token;
     let mut refresh_token = body.refresh_token;
-    if access_token.is_none() {
-        if let Some(rt) = refresh_token.as_deref() {
-            if let Some((at, new_rt)) =
-                uwait_simulator::api::refresh_tokens(&state.client, rt).await
-            {
+    if refresh_token.is_none() && access_token.is_none() {
+        return Ok(Json(json!({ "success": false, "error": "accessToken or refreshToken is required" })));
+    }
+    if let Some(rt) = refresh_token.as_deref() {
+        match uwait_simulator::api::refresh_tokens(&state.client, rt).await {
+            Some((at, new_rt)) => {
                 access_token = Some(at);
                 if new_rt.is_some() {
                     refresh_token = new_rt;
                 }
             }
+            None => {
+                return Ok(Json(json!({
+                    "success": false,
+                    "error": "refresh token rejected by uwait — check the token"
+                })));
+            }
+        }
+    } else if let Some(at) = access_token.as_deref() {
+        // No refresh token — verify the access token is still valid.
+        let ok = state
+            .client
+            .get(format!("{}/wallet", uwait_simulator::api::API_BASE))
+            .header("Authorization", format!("Bearer {at}"))
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false);
+        if !ok {
+            return Ok(Json(json!({
+                "success": false,
+                "error": "access token rejected by uwait — check the token"
+            })));
         }
     }
 
