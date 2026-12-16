@@ -119,7 +119,7 @@ function renderAccounts() {
 <div id="addForm" style="display:none">
 <div class="form-grid">
 <label class="field">Name (optional — uwait username is auto-detected)<input id="nuName" placeholder="leave blank to auto-detect"></label>
-<label class="field">Refresh token (required)<input id="nuRt" placeholder="paste refresh token"></label>
+<label class="field">Refresh token or claim code (required)<input id="nuRt" placeholder="paste refresh token or one-time claim code"></label>
 <label class="field">Access token (optional)<input id="nuAt" placeholder="paste access token"></label>
 </div>
 <button class="button primary btn-sm" id="btnAddGo">Add</button> <span class="msg" id="addMsg"></span>

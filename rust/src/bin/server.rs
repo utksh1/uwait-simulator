@@ -463,10 +463,33 @@ async fn api_user_add(
                 }
             }
             None => {
-                return Ok(Json(json!({
-                    "success": false,
-                    "error": "refresh token rejected by uwait — check the token"
-                })));
+                // Not a refresh token — maybe it's a one-time extension claim code.
+                let claim = state
+                    .client
+                    .post(format!("{}/auth/extension/claim", uwait_simulator::api::API_BASE))
+                    .json(&json!({ "code": rt }))
+                    .send()
+                    .await;
+                match claim {
+                    Ok(res) if res.status().is_success() => {
+                        if let Ok(data) = res.json::<Value>().await {
+                            access_token = data
+                                .get("accessToken")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string);
+                            refresh_token = data
+                                .get("refreshToken")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string);
+                        }
+                    }
+                    _ => {
+                        return Ok(Json(json!({
+                            "success": false,
+                            "error": "token rejected by uwait — not a valid refresh token or claim code"
+                        })));
+                    }
+                }
             }
         }
     } else if let Some(at) = access_token.as_deref() {
