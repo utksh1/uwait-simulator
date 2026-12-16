@@ -34,6 +34,16 @@ function topbar(title, subtitle, actions = '') {
   return `<header class="topbar"><div><div class="title-line"><h1>${title}</h1><span class="status" id="runStatus">…</span></div>${subtitle ? `<p class="subtitle">${subtitle}</p>` : ''}</div><div class="actions">${actions}</div></header>`;
 }
 
+function nextAdLabel(u) {
+  if (!u || u.status !== 'running' || !u.nextAdAt) return '—';
+  const ms = u.nextAdAt - Date.now();
+  if (ms <= 0) return 'soon…';
+  const s = Math.ceil(ms / 1000);
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  return m + 'm ' + (s % 60) + 's';
+}
+
 function statusPill(s) {
   const cls = s === 'running' ? 'running' : (s === 'stopped' ? 'stopped' : 'degraded');
   return `<span class="pill ${cls}">${esc(s || 'unknown')}</span>`;
@@ -114,9 +124,9 @@ function renderAccounts() {
 </div>
 <button class="button primary btn-sm" id="btnAddGo">Add</button> <span class="msg" id="addMsg"></span>
 </div>
-${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Status</th><th>Today</th><th>Lifetime</th><th>Pending</th><th>Cleared</th><th>Last ad</th><th>Actions</th></tr></thead><tbody>${names.map(n => {
+${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Status</th><th>Today</th><th>Lifetime</th><th>Pending</th><th>Cleared</th><th>Last ad</th><th>Next ad in</th><th>Actions</th></tr></thead><tbody>${names.map(n => {
     const u = um[n], p = pm[n] || {}, c = cm[n] || {};
-    return `<tr><td class="mono">${esc(n)}</td><td>${statusPill(u?.status || 'stopped')}</td><td>${money(p.currentTodayUsd)}</td><td>${money(p.currentLifetimeUsd)}</td><td>${cents(p.pendingCents)}</td><td>${cents(p.clearedCents)}</td><td>${esc(c.adTitle || '—')}</td>
+    return `<tr><td class="mono">${esc(n)}</td><td>${statusPill(u?.status || 'stopped')}</td><td>${money(p.currentTodayUsd)}</td><td>${money(p.currentLifetimeUsd)}</td><td>${cents(p.pendingCents)}</td><td>${cents(p.clearedCents)}</td><td>${esc(c.adTitle || '—')}</td><td class="mono">${nextAdLabel(u)}</td>
 <td style="white-space:nowrap"><button class="button btn-sm" onclick="userAct('${esc(n)}','start')">Start</button> <button class="button btn-sm" onclick="userAct('${esc(n)}','stop')">Stop</button> <button class="button btn-sm" onclick="userAct('${esc(n)}','restart')">Restart</button> <button class="button btn-sm btn-danger" onclick="userDel('${esc(n)}')">Delete</button></td></tr>`;
   }).join('')}</tbody></table></div>` : emptyState('♙','purple','No accounts configured','Add one below or via mint.')}
 </section>

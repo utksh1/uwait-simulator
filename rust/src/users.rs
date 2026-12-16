@@ -6,6 +6,7 @@ use crate::db::{ConfigStore, Profile};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, RwLock};
@@ -17,6 +18,9 @@ pub struct UserSnapshot {
     pub name: String,
     pub status: String,
     pub scale: u32,
+    /// Epoch ms when the scheduler expects the next ad (0 = unknown).
+    #[serde(rename = "nextAdAt")]
+    pub next_ad_at: u64,
 }
 
 struct UserActor {
@@ -263,6 +267,7 @@ impl UserManager {
                 name: a.name.clone(),
                 status: a.status.clone(),
                 scale: 1,
+                next_ad_at: a.auth.next_ad_at.load(Ordering::Relaxed),
             })
             .collect()
     }
@@ -417,6 +422,13 @@ async fn tick(
         .runtime_cfg
         .cooldown_ms
         .max(fastrand::u64(180_000..=240_000));
+    let fire_at = if state.last_impression_at > 0 {
+        state.last_impression_at + target_cycle_ms
+    } else {
+        now_ms()
+    };
+    auth.next_ad_at
+        .store(fire_at.max(now_ms()), Ordering::Relaxed);
     let elapsed = now_ms() - state.last_impression_at;
     if state.last_impression_at > 0 && elapsed < target_cycle_ms {
         if sleep_cancellable(target_cycle_ms - elapsed, cancel).await {
@@ -441,6 +453,10 @@ async fn tick(
         .map_err(|e| e.to_string())?;
 
     let Some(serve_res) = serve_res else {
+        auth.next_ad_at.store(
+            now_ms() + state.runtime_cfg.cooldown_ms,
+            Ordering::Relaxed,
+        );
         if sleep_cancellable(state.runtime_cfg.cooldown_ms, cancel).await {
             return Ok(());
         }
@@ -463,6 +479,10 @@ async fn tick(
             state.revenue_micros,
             "Cooldown / No Fill",
         );
+        auth.next_ad_at.store(
+            now_ms() + state.runtime_cfg.cooldown_ms + 2000,
+            Ordering::Relaxed,
+        );
         if sleep_cancellable(state.runtime_cfg.cooldown_ms + 2000, cancel).await {
             return Ok(());
         }
@@ -475,6 +495,10 @@ async fn tick(
             message: format!("/ads/serve [{surface}/{topic}] HTTP {status}"),
         });
         state.surface_cursor += 1;
+        auth.next_ad_at.store(
+            now_ms() + state.runtime_cfg.cooldown_ms,
+            Ordering::Relaxed,
+        );
         if sleep_cancellable(state.runtime_cfg.cooldown_ms, cancel).await {
             return Ok(());
         }
@@ -615,6 +639,10 @@ async fn run_cooldown_scheduler(
         }
         if let Err(err) = tick(&name, &auth, &auth.events(), &mut state, &cancel).await {
             let _ = auth.events_log(format!("Error: {err}"));
+            auth.next_ad_at.store(
+                now_ms() + state.runtime_cfg.cooldown_ms,
+                Ordering::Relaxed,
+            );
             if sleep_cancellable(state.runtime_cfg.cooldown_ms, &cancel).await {
                 break;
             }

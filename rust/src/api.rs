@@ -2,6 +2,7 @@ use crate::db::ConfigStore;
 use hmac::{Hmac, Mac};
 use serde_json::Value;
 use sha2::Sha256;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, Mutex, Semaphore};
@@ -66,6 +67,8 @@ pub struct TokenManager {
     auth_failures: Mutex<u32>,
     /// Caps concurrent in-flight API requests per user.
     sem: Arc<Semaphore>,
+    /// Epoch ms when the scheduler expects to fire the next ad.
+    pub next_ad_at: AtomicU64,
 }
 
 /// After this many consecutive refresh failures the user is marked
@@ -88,6 +91,7 @@ impl TokenManager {
             events,
             auth_failures: Mutex::new(0),
             sem: Arc::new(Semaphore::new(2)),
+            next_ad_at: AtomicU64::new(0),
         }
     }
 
