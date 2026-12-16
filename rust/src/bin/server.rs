@@ -21,6 +21,7 @@ use uwait_simulator::users::UserManager;
 struct AppState {
     inner: Arc<Mutex<AppInner>>,
     manager: Arc<UserManager>,
+    client: reqwest::Client,
     passkeys: Arc<PasskeyStore>,
     dashboard_password: Arc<String>,
     instance_name: String,
@@ -387,14 +388,56 @@ async fn api_user_add(
     Json(body): Json<AddUserBody>,
 ) -> Result<Json<Value>, StatusCode> {
     check_auth(&state, &headers).await?;
-    let name = body.name.unwrap_or_else(|| {
-        let suffix = uwait_simulator::api::now_ms().to_string();
-        format!("uwait_account_{}", &suffix[suffix.len() - 4..])
-    });
+
+    // Resolve an access token: use the provided one, or refresh via refreshToken.
+    let mut access_token = body.access_token;
+    let mut refresh_token = body.refresh_token;
+    if access_token.is_none() {
+        if let Some(rt) = refresh_token.as_deref() {
+            if let Some((at, new_rt)) =
+                uwait_simulator::api::refresh_tokens(&state.client, rt).await
+            {
+                access_token = Some(at);
+                if new_rt.is_some() {
+                    refresh_token = new_rt;
+                }
+            }
+        }
+    }
+
+    // Prefer the real uwait username over a generated label.
+    let fetched = match access_token.as_deref() {
+        Some(at) => uwait_simulator::api::fetch_username(&state.client, at).await,
+        None => None,
+    };
+    let base = body
+        .name
+        .clone()
+        .or_else(|| fetched.as_deref().map(uwait_simulator::api::sanitize_name))
+        .unwrap_or_else(|| {
+            let suffix = uwait_simulator::api::now_ms().to_string();
+            format!("uwait_account_{}", &suffix[suffix.len() - 4..])
+        });
+
+    // Deduplicate against existing accounts.
+    let existing: std::collections::HashSet<String> = state
+        .manager
+        .store_all()
+        .await
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    let mut name = base.clone();
+    let mut n = 2;
+    while existing.contains(&name) {
+        name = format!("{base}_{n}");
+        n += 1;
+    }
+
     let profile = Profile {
         name,
-        access_token: body.access_token,
-        refresh_token: body.refresh_token,
+        access_token,
+        refresh_token,
         scale: body.scale.unwrap_or(3),
         cooldown_ms: None,
         min_visible_ms: None,
@@ -580,7 +623,7 @@ async fn main() {
         .build()
         .expect("failed to build HTTP client");
 
-    let manager = Arc::new(UserManager::new(store.clone(), client, tx));
+    let manager = Arc::new(UserManager::new(store.clone(), client.clone(), tx));
 
     let passkeys = Arc::new(
         PasskeyStore::new().expect("failed to init passkey store"),
@@ -589,6 +632,7 @@ async fn main() {
     let state = AppState {
         inner: Arc::new(Mutex::new(AppInner::new())),
         manager: manager.clone(),
+        client,
         passkeys,
         dashboard_password: Arc::new(dashboard_password),
         instance_name,

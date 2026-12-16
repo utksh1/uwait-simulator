@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
-use uwait_simulator::api::API_BASE;
+use uwait_simulator::api::{fetch_username, sanitize_name, API_BASE};
 use uwait_simulator::db::{save_config, Profile};
 
 fn ask(prompt: &str) -> io::Result<String> {
@@ -9,89 +9,6 @@ fn ask(prompt: &str) -> io::Result<String> {
     let mut line = String::new();
     io::stdin().lock().read_line(&mut line)?;
     Ok(line.trim().to_string())
-}
-
-fn find_username(v: &Value) -> Option<String> {
-    match v {
-        Value::Object(map) => {
-            for key in [
-                "username",
-                "userName",
-                "displayName",
-                "display_name",
-                "pseudo",
-                "email",
-                "name",
-            ] {
-                if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
-                    let s = s.trim();
-                    if s.is_empty() {
-                        continue;
-                    }
-                    if key == "email" {
-                        if let Some(local) = s.split('@').next() {
-                            if !local.is_empty() {
-                                return Some(local.to_string());
-                            }
-                        }
-                        continue;
-                    }
-                    return Some(s.to_string());
-                }
-            }
-            map.values().find_map(find_username)
-        }
-        Value::Array(arr) => arr.iter().find_map(find_username),
-        _ => None,
-    }
-}
-
-async fn fetch_username(client: &reqwest::Client, access_token: &str) -> Option<String> {
-    for ep in [
-        "/wallet",
-        "/auth/me",
-        "/me",
-        "/user",
-        "/users/me",
-        "/profile",
-    ] {
-        let Ok(res) = client
-            .get(format!("{API_BASE}{ep}"))
-            .header("Authorization", format!("Bearer {access_token}"))
-            .send()
-            .await
-        else {
-            continue;
-        };
-        if !res.status().is_success() {
-            continue;
-        }
-        if let Ok(v) = res.json::<Value>().await {
-            if let Some(name) = find_username(&v) {
-                return Some(name);
-            }
-        }
-    }
-    None
-}
-
-fn sanitize_name(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let cleaned = cleaned.trim_matches('_').to_string();
-    if cleaned.is_empty() {
-        "uwait_user".to_string()
-    } else {
-        cleaned
-    }
 }
 
 async fn save_account(access_token: &str, refresh_token: &str, username: Option<String>) {
