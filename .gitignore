@@ -11,3 +11,6 @@ rust/target/
 # Runtime data (contains live tokens / stats — never commit)
 config.toml
 stats.jsonl
+
+# Passkey credentials + session tokens (secrets)
+passkeys.json

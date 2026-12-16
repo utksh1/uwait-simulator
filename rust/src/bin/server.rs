@@ -14,12 +14,14 @@ use tokio::sync::{mpsc, Mutex};
 use tower_http::cors::{Any, CorsLayer};
 use uwait_simulator::api::UserEvent;
 use uwait_simulator::db::{self, ConfigStore, Profile};
+use uwait_simulator::passkey::PasskeyStore;
 use uwait_simulator::users::UserManager;
 
 #[derive(Clone)]
 struct AppState {
     inner: Arc<Mutex<AppInner>>,
     manager: Arc<UserManager>,
+    passkeys: Arc<PasskeyStore>,
     dashboard_password: Arc<String>,
     instance_name: String,
 }
@@ -179,8 +181,23 @@ fn authorized(headers: &HeaderMap, password: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
+async fn is_authorized(state: &AppState, headers: &HeaderMap) -> bool {
     if authorized(headers, &state.dashboard_password) {
+        return true;
+    }
+    // Passkey session token?
+    if let Some(token) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    {
+        return state.passkeys.valid_session(token).await;
+    }
+    false
+}
+
+async fn check_auth(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
+    if is_authorized(state, headers).await {
         Ok(())
     } else {
         Err(StatusCode::UNAUTHORIZED)
@@ -219,7 +236,7 @@ async fn api_status(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     let inner = state.inner.lock().await;
     let users = state.manager.users().await;
     let config_profiles = state.manager.store_all().await;
@@ -238,7 +255,7 @@ async fn api_start(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     state.manager.start_all().await;
     Ok(Json(json!({ "success": true })))
 }
@@ -247,7 +264,7 @@ async fn api_stop(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     state.manager.stop_all().await;
     Ok(Json(json!({ "success": true })))
 }
@@ -256,7 +273,7 @@ async fn api_clear_logs(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     state.inner.lock().await.logs.clear();
     Ok(Json(json!({ "success": true })))
 }
@@ -266,7 +283,7 @@ async fn api_metrics(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<([(axum::http::HeaderName, &'static str); 1], String), StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     let inner = state.inner.lock().await;
     let mut out = String::with_capacity(4096);
     out.push_str("# HELP uwait_user_running Whether the user actor is running.\n# TYPE uwait_user_running gauge\n");
@@ -297,7 +314,7 @@ async fn api_config(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     let profiles: Vec<Profile> =
         serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     state.manager.replace_config(profiles).await;
@@ -310,7 +327,7 @@ async fn api_users(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     Ok(Json(json!({ "users": state.manager.users().await })))
 }
 
@@ -320,7 +337,7 @@ async fn user_action(
     Path(name): Path<String>,
     action: &str,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     let ok = match action {
         "start" => state.manager.start_user(&name).await,
         "stop" => state.manager.stop_user(&name).await,
@@ -369,7 +386,7 @@ async fn api_user_add(
     headers: HeaderMap,
     Json(body): Json<AddUserBody>,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     let name = body.name.unwrap_or_else(|| {
         let suffix = uwait_simulator::api::now_ms().to_string();
         format!("uwait_account_{}", &suffix[suffix.len() - 4..])
@@ -393,7 +410,7 @@ async fn api_user_remove(
     headers: HeaderMap,
     Path(name): Path<String>,
 ) -> Result<Json<Value>, StatusCode> {
-    check_auth(&state, &headers)?;
+    check_auth(&state, &headers).await?;
     let ok = state.manager.remove_account(&name).await;
     Ok(Json(json!({ "success": ok })))
 }
@@ -458,6 +475,86 @@ fn spawn_config_watcher(
     });
 }
 
+// ---------- passkey (WebAuthn) endpoints ----------
+
+#[derive(serde::Deserialize)]
+struct PasskeyName {
+    name: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct PasskeyVerify {
+    name: Option<String>,
+    credential: Option<Value>,
+    state: Option<Value>,
+}
+
+async fn pk_register_options(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PasskeyName>,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers).await?;
+    let name = body.name.unwrap_or_else(|| "admin".to_string());
+    match state.passkeys.register_options(&name).await {
+        Ok((options, st)) => Ok(Json(json!({ "options": options, "state": st }))),
+        Err(e) => {
+            tracing::warn!("passkey register_options failed: {e}");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
+}
+
+async fn pk_register_verify(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PasskeyVerify>,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers).await?;
+    let (Some(credential), Some(st)) = (body.credential, body.state) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let name = body.name.unwrap_or_else(|| "admin".to_string());
+    match state.passkeys.register_verify(&name, credential, st).await {
+        Ok(()) => Ok(Json(json!({ "success": true }))),
+        Err(e) => {
+            tracing::warn!("passkey register_verify failed: {e}");
+            Err(StatusCode::BAD_REQUEST)
+        }
+    }
+}
+
+async fn pk_login_options(State(state): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    match state.passkeys.login_options().await {
+        Ok((options, st)) => Ok(Json(json!({ "options": options, "state": st }))),
+        Err(_) => Err(StatusCode::NOT_FOUND), // no passkeys registered
+    }
+}
+
+async fn pk_login_verify(
+    State(state): State<AppState>,
+    Json(body): Json<PasskeyVerify>,
+) -> Result<Json<Value>, StatusCode> {
+    let (Some(credential), Some(st)) = (body.credential, body.state) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    match state.passkeys.login_verify(credential, st).await {
+        Ok(token) => Ok(Json(json!({ "success": true, "token": token }))),
+        Err(e) => {
+            tracing::warn!("passkey login_verify failed: {e}");
+            Err(StatusCode::UNAUTHORIZED)
+        }
+    }
+}
+
+async fn pk_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers).await?;
+    Ok(Json(json!({ "credentials": state.passkeys.credential_count().await })))
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt::init();
@@ -485,9 +582,14 @@ async fn main() {
 
     let manager = Arc::new(UserManager::new(store.clone(), client, tx));
 
+    let passkeys = Arc::new(
+        PasskeyStore::new().expect("failed to init passkey store"),
+    );
+
     let state = AppState {
         inner: Arc::new(Mutex::new(AppInner::new())),
         manager: manager.clone(),
+        passkeys,
         dashboard_password: Arc::new(dashboard_password),
         instance_name,
     };
@@ -533,6 +635,11 @@ async fn main() {
         .route("/api/users/{name}/stop", post(api_user_stop))
         .route("/api/users/{name}/restart", post(api_user_restart))
         .route("/api/users/{name}", delete(api_user_remove))
+        .route("/api/passkey/register/options", post(pk_register_options))
+        .route("/api/passkey/register/verify", post(pk_register_verify))
+        .route("/api/passkey/login/options", post(pk_login_options))
+        .route("/api/passkey/login/verify", post(pk_login_verify))
+        .route("/api/passkey/status", get(pk_status))
         .layer(cors)
         .with_state(state.clone());
 

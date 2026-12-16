@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>uwait · Simulator</title>
+<style>
+  :root{
+    --bg:#0a0e14; --panel:#11161f; --panel2:#161d29; --border:#232c3b;
+    --fg:#e8edf5; --dim:#7d8aa0; --faint:#4a5568;
+    --accent:#6ee7b7; --accent2:#7dd3fc; --green:#34d399; --red:#fb7185;
+    --yellow:#fbbf24; --mono:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--fg);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100vh;
+    background-image:radial-gradient(1200px 500px at 80% -10%,rgba(110,231,183,.06),transparent),radial-gradient(900px 400px at 0% 0%,rgba(125,211,252,.05),transparent);}
+  .wrap{max-width:1200px;margin:0 auto;padding:24px 20px 60px}
+
+  /* header */
+  header{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px;flex-wrap:wrap;gap:12px}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;letter-spacing:.3px}
+  .brand .dot{width:10px;height:10px;border-radius:50%;background:var(--faint);transition:.3s}
+  .brand .dot.on{background:var(--green);box-shadow:0 0 10px var(--green)}
+  .brand small{color:var(--dim);font-weight:400;font-size:12px}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border);color:var(--dim)}
+  .pill.on{color:var(--green);border-color:rgba(52,211,153,.4);background:rgba(52,211,153,.08)}
+  .pill.off{color:var(--red);border-color:rgba(251,113,133,.35);background:rgba(251,113,133,.07)}
+
+  .card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--border);border-radius:14px;padding:18px;margin-bottom:16px}
+  .card h2{font-size:13px;text-transform:uppercase;letter-spacing:.8px;color:var(--dim);margin-bottom:14px;font-weight:600}
+
+  /* buttons / inputs */
+  button{background:#1b2331;color:var(--fg);border:1px solid var(--border);border-radius:9px;padding:7px 14px;cursor:pointer;font:inherit;font-size:13px;transition:.15s}
+  button:hover{border-color:var(--accent2);color:var(--accent2);transform:translateY(-1px)}
+  button:active{transform:none}
+  button.danger:hover{border-color:var(--red);color:var(--red)}
+  button.primary{background:linear-gradient(135deg,#134e4a,#0e7490);border-color:#155e75;color:#ecfeff}
+  button.primary:hover{color:#fff;border-color:#22d3ee}
+  input{background:#0b1018;color:var(--fg);border:1px solid var(--border);border-radius:9px;padding:8px 12px;font:inherit;font-size:13px;outline:none;transition:.15s;flex:1;min-width:130px}
+  input:focus{border-color:var(--accent2);box-shadow:0 0 0 3px rgba(125,211,252,.12)}
+  .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+
+  /* stat tiles */
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}
+  .stat{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+  .stat .k{font-size:11px;text-transform:uppercase;letter-spacing:.7px;color:var(--dim)}
+  .stat .v{font-size:22px;font-weight:700;margin-top:4px;font-family:var(--mono)}
+  .stat .v.green{color:var(--green)} .stat .v.blue{color:var(--accent2)}
+
+  /* users */
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}
+  .user{background:var(--panel2);border:1px solid var(--border);border-radius:12px;padding:14px;transition:.15s}
+  .user:hover{border-color:#334155}
+  .user .top{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+  .user .name{font-weight:600;font-family:var(--mono);font-size:13px}
+  .badge{padding:3px 10px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase}
+  .b-running{color:var(--green);background:rgba(52,211,153,.12);border:1px solid rgba(52,211,153,.35)}
+  .b-stopped{color:var(--dim);background:rgba(125,138,160,.1);border:1px solid var(--border)}
+  .b-auth_dead,.b-degraded{color:var(--red);background:rgba(251,113,133,.1);border:1px solid rgba(251,113,133,.35)}
+  .user .acts{display:flex;gap:6px;margin-top:10px}
+  .user .acts button{flex:1;padding:5px 0;font-size:12px}
+
+  /* tables */
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{color:var(--faint);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.6px;text-align:left;padding:8px 10px;border-bottom:1px solid var(--border)}
+  td{padding:9px 10px;border-bottom:1px solid #1c2534;font-family:var(--mono);font-size:12.5px}
+  tr:last-child td{border-bottom:none}
+  tr:hover td{background:rgba(125,211,252,.03)}
+  .num{color:var(--accent)}
+  .dim{color:var(--dim)} .faint{color:var(--faint)}
+  .scroll{overflow-x:auto}
+
+  /* logs */
+  #logs{max-height:300px;overflow-y:auto;font-family:var(--mono);font-size:12px;line-height:1.7}
+  #logs::-webkit-scrollbar,#logs div::-webkit-scrollbar{width:8px}
+  #logs::-webkit-scrollbar-thumb{background:#2a3547;border-radius:4px}
+  #logs .t{color:var(--faint)}
+
+  /* login */
+  #login{max-width:380px;margin:12vh auto;text-align:center}
+  #login .logo{font-size:34px;margin-bottom:6px}
+  #login h1{font-size:20px;margin-bottom:4px}
+  #login p{color:var(--dim);font-size:13px;margin-bottom:20px}
+  #login .row{flex-direction:column}
+  #loginErr{color:var(--red);font-size:12px;margin-top:10px;min-height:16px}
+
+  .hidden{display:none!important}
+  .toast{position:fixed;bottom:20px;right:20px;background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:10px 16px;font-size:13px;opacity:0;transition:.3s;pointer-events:none}
+  .toast.show{opacity:1}
+  @media(max-width:640px){.wrap{padding:14px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div id="login" class="card">
+    <div class="logo">◈</div>
+    <h1>uwait simulator</h1>
+    <p>Multi-account ad-rewards dashboard</p>
+    <div class="row" style="flex-direction:column">
+      <input id="pw" type="password" placeholder="Dashboard password" onkeydown="if(event.key==='Enter')doLogin()">
+      <button class="primary" style="width:100%" onclick="doLogin()">Sign in</button>
+      <button id="pkLoginBtn" style="width:100%;margin-top:8px" onclick="passkeyLogin()">🔐 Sign in with passkey</button>
+    </div>
+    <div id="loginErr"></div>
+  </div>
+
+  <div id="app" class="hidden">
+    <header>
+      <div class="brand"><span class="dot" id="dot"></span> uwait <small id="inst"></small></div>
+      <div class="row">
+        <span class="pill off" id="runState">offline</span>
+        <button onclick="refresh()">↻ Refresh</button>
+        <button class="primary" onclick="startAll()">▶ Start all</button>
+        <button class="danger" onclick="stopAll()">■ Stop all</button>
+        <button onclick="clearLogs()">Clear logs</button>
+        <button onclick="logout()">Logout</button>
+        <button onclick="registerPasskey()">🔐 Register passkey</button>
+      </div>
+    </header>
+
+    <div class="stats" id="stats"></div>
+
+    <div class="card">
+      <h2>Add account</h2>
+      <div class="row">
+        <input id="nuName" placeholder="name (auto if blank)">
+        <input id="nuRt" placeholder="refreshToken *">
+        <input id="nuAt" placeholder="accessToken (optional)">
+        <button class="primary" onclick="addUser()">+ Add</button>
+      </div>
+      <div id="addMsg" class="dim" style="margin-top:8px;font-size:12px"></div>
+    </div>
+
+    <div class="card">
+      <h2>Accounts</h2>
+      <div id="users" class="grid"></div>
+    </div>
+
+    <div class="card">
+      <h2>Earnings</h2>
+      <div class="scroll"><table id="profiles">
+        <thead><tr><th>Account</th><th>Today</th><th>Lifetime</th><th>Pending</th><th>Cleared</th><th>Earned today (µ$)</th></tr></thead>
+        <tbody></tbody></table></div>
+    </div>
+
+    <div class="card">
+      <h2>Live clients</h2>
+      <div class="scroll"><table id="clients">
+        <thead><tr><th>Worker</th><th>Ad</th><th>Ticks</th><th>Billing</th><th>Revenue $</th><th>Last status</th><th>Last tick</th></tr></thead>
+        <tbody></tbody></table></div>
+    </div>
+
+    <div class="card">
+      <h2>Logs</h2>
+      <div id="logs"></div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+let TOKEN = localStorage.getItem('uwait_token') || '';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt$ = n => '$' + (Number(n)||0).toFixed(4);
+const fmtN = n => Number(n||0).toLocaleString();
+
+function toast(msg){ const t=$('toast'); t.textContent=msg; t.classList.add('show'); setTimeout(()=>t.classList.remove('show'),2200); }
+
+async function api(path, opts={}) {
+  const res = await fetch(path, { ...opts,
+    headers: { 'Content-Type':'application/json', 'Authorization':'Bearer '+TOKEN, ...(opts.headers||{}) } });
+  if (res.status === 401) { logout(); throw new Error('unauthorized'); }
+  return res.json();
+}
+
+async function doLogin() {
+  const res = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({password:$('pw').value})});
+  const d = await res.json().catch(()=>({}));
+  if (res.ok && d.success) { TOKEN=$('pw').value; localStorage.setItem('uwait_token',TOKEN); showApp(); }
+  else $('loginErr').textContent = 'Invalid password';
+}
+function logout(){ localStorage.removeItem('uwait_token'); TOKEN=''; $('app').classList.add('hidden'); $('login').classList.remove('hidden'); }
+function showApp(){ $('login').classList.add('hidden'); $('app').classList.remove('hidden'); refresh(); }
+
+async function refresh(){
+  try{
+    const [st,us] = await Promise.all([api('/api/status'), api('/api/users')]);
+    $('inst').textContent = st.instanceName ? '· '+st.instanceName : '';
+    const on = !!st.running;
+    $('dot').className = 'dot'+(on?' on':'');
+    const rs=$('runState'); rs.textContent = on?'online':'offline'; rs.className='pill '+(on?'on':'off');
+
+    const statusByName={}; (us.users||[]).forEach(u=>statusByName[u.name]=u.status);
+    (st.configProfiles||[]).forEach(p=>{ if(!(p.name in statusByName)) statusByName[p.name]='stopped'; });
+    const running = Object.values(statusByName).filter(s=>s==='running').length;
+
+    // summary tiles
+    const profs = st.profiles||[];
+    const life = profs.reduce((a,p)=>a+(+p.currentLifetimeUsd||0),0);
+    const today = profs.reduce((a,p)=>a+(+p.currentTodayUsd||0),0);
+    const ticks = (st.clients||[]).reduce((a,c)=>a+(+c.ticks||0),0);
+    const bill = (st.clients||[]).reduce((a,c)=>a+(+c.billing_count||0),0);
+    $('stats').innerHTML = [
+      ['Accounts', Object.keys(statusByName).length, ''],
+      ['Running', running, running?'green':''],
+      ['Scheduler ticks', fmtN(ticks), 'blue'],
+      ['Valid impressions', fmtN(bill), 'blue'],
+      ['Earned today', fmt$(today), 'green'],
+      ['Lifetime', fmt$(life), ''],
+    ].map(([k,v,c])=>`<div class="stat"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`).join('');
+
+    // user cards
+    $('users').innerHTML = Object.entries(statusByName).map(([name,s])=>`
+      <div class="user"><div class="top"><span class="name">${esc(name)}</span><span class="badge b-${s}">${s}</span></div>
+      <div class="acts">
+        <button onclick="userAct('${esc(name)}','start')">Start</button>
+        <button onclick="userAct('${esc(name)}','stop')">Stop</button>
+        <button onclick="userAct('${esc(name)}','restart')">Restart</button>
+        <button class="danger" onclick="userDel('${esc(name)}')">Remove</button>
+      </div></div>`).join('') || '<div class="dim">No accounts configured</div>';
+
+    // earnings
+    $('profiles').querySelector('tbody').innerHTML = profs.map(p=>`
+      <tr><td>${esc(p.name)}</td><td class="num">${fmt$(p.currentTodayUsd)}</td><td>${fmt$(p.currentLifetimeUsd)}</td>
+      <td>${p.pendingCents}¢</td><td>${p.clearedCents}¢</td><td class="num">${((+p.earnedDayMicros||0)/100000).toFixed(4)}</td></tr>`).join('')
+      || '<tr><td colspan="6" class="dim" style="text-align:center;padding:20px">no data yet</td></tr>';
+
+    // clients
+    $('clients').querySelector('tbody').innerHTML = (st.clients||[]).map(c=>`
+      <tr><td>${esc(c.name)}</td><td>${esc(c.adTitle||'—')}</td><td>${c.ticks||0}</td><td class="num">${c.billing_count||0}</td>
+      <td class="num">${esc(c.revenue_usd||'0')}</td><td>${esc(c.lastStatus||'')}</td><td class="faint">${esc(c.lastTickTime||'')}</td></tr>`).join('')
+      || '<tr><td colspan="7" class="dim" style="text-align:center;padding:20px">waiting for first impression…</td></tr>';
+
+    // logs
+    const lg=$('logs'), nearBottom = lg.scrollHeight-lg.scrollTop-lg.clientHeight<50;
+    lg.innerHTML=(st.logs||[]).map(l=>`<div><span class="t">${esc(l.time)}</span> ${esc(l.message)}</div>`).join('');
+    if(nearBottom) lg.scrollTop=lg.scrollHeight;
+  }catch(e){ if(e.message!=='unauthorized') console.error(e); }
+}
+
+async function userAct(n,a){ await api(`/api/users/${encodeURIComponent(n)}/${a}`,{method:'POST'}); setTimeout(refresh,700); }
+async function userDel(n){ if(!confirm(`Remove account "${n}" from config and stop it?`))return; await api(`/api/users/${encodeURIComponent(n)}`,{method:'DELETE'}); toast('removed '+n); refresh(); }
+async function addUser(){
+  const body={name:$('nuName').value||undefined,refreshToken:$('nuRt').value,accessToken:$('nuAt').value||undefined};
+  if(!body.refreshToken){$('addMsg').textContent='refreshToken is required';return;}
+  const d=await api('/api/users',{method:'POST',body:JSON.stringify(body)});
+  $('addMsg').textContent=d.success?'added: '+d.name:'error: '+(d.error||'failed');
+  if(d.success){$('nuName').value=$('nuRt').value=$('nuAt').value='';toast('account added');}
+  refresh();
+}
+async function startAll(){await api('/api/start',{method:'POST'});setTimeout(refresh,800);}
+async function stopAll(){await api('/api/stop',{method:'POST'});setTimeout(refresh,800);}
+async function clearLogs(){await api('/api/clear-logs',{method:'POST'});refresh();}
+
+if(TOKEN) showApp();
+setInterval(refresh,5000);
+
+// ---------- WebAuthn / passkey helpers ----------
+const b64uToBuf = s => Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c=>c.charCodeAt(0));
+const bufToB64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+function fixOpts(o){
+  o.challenge = b64uToBuf(o.challenge);
+  if(o.user && o.user.id) o.user = {...o.user, id: b64uToBuf(o.user.id)};
+  ['allowCredentials','excludeCredentials'].forEach(k=>{ if(o[k]) o[k]=o[k].map(c=>({...c,id:b64uToBuf(c.id)})); });
+  return o;
+}
+async function passkeyLogin(){
+  try{
+    const {options,state} = await (await fetch('/api/passkey/login/options',{method:'POST'})).json();
+    const cred = await navigator.credentials.get({publicKey: fixOpts(options)});
+    const body = {credential: credToJSON(cred), state};
+    const d = await (await fetch('/api/passkey/login/verify',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+    if(d.success){ TOKEN=d.token; localStorage.setItem('uwait_token',TOKEN); showApp(); toast('passkey login ok'); }
+  }catch(e){ $('loginErr').textContent = 'Passkey failed: '+(e.name||e.message); }
+}
+async function registerPasskey(){
+  try{
+    const {options,state} = await api('/api/passkey/register/options',{method:'POST',body:JSON.stringify({name:'admin'})});
+    const cred = await navigator.credentials.create({publicKey: fixOpts(options)});
+    const d = await api('/api/passkey/register/verify',{method:'POST',body:JSON.stringify({name:'admin',credential:credToJSON(cred),state})});
+    toast(d.success?'passkey registered':'register failed');
+  }catch(e){ toast('passkey register failed: '+(e.name||e.message)); }
+}
+function credToJSON(c){
+  const r = c.response;
+  const out = {id:c.id,rawId:bufToB64u(c.rawId),type:c.type,authenticatorAttachment:c.authenticatorAttachment||null,
+    response:{clientDataJSON:bufToB64u(r.clientDataJSON)}};
+  if(r.attestationObject) out.response.attestationObject = bufToB64u(r.attestationObject);
+  if(r.authenticatorData) out.response.authenticatorData = bufToB64u(r.authenticatorData);
+  if(r.signature) out.response.signature = bufToB64u(r.signature);
+  if(r.userHandle) out.response.userHandle = bufToB64u(r.userHandle);
+  return out;
+}
+</script>
+</body>
+</html>
