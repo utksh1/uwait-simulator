@@ -201,6 +201,11 @@ function credToJSON(c){ return {id:c.id, rawId:bufToB64u(c.rawId), type:c.type, 
 
 async function passkeyLogin() {
   const msg = $('loginMsg');
+  if (!navigator.credentials) {
+    msg.className='msg err';
+    msg.textContent='Passkeys need HTTPS — use https://niv85.aiccloud.online or localhost';
+    return;
+  }
   try {
     const r = await api('/api/passkey/login/options', {method:'POST', body:'{}'});
     if (!r.options) { msg.className='msg err'; msg.textContent='no passkeys registered'; return; }
@@ -214,6 +219,11 @@ async function passkeyLogin() {
 
 async function registerPasskey() {
   const msg = $('pkMsg');
+  if (!navigator.credentials) {
+    msg.className='msg err';
+    msg.textContent='Passkeys need HTTPS — use https://niv85.aiccloud.online or localhost';
+    return;
+  }
   try {
     const {options, state} = await api('/api/passkey/register/options', {method:'POST', body: JSON.stringify({name:'admin'})});
     const cred = await navigator.credentials.create({publicKey: fixOpts(options.publicKey)});
@@ -268,6 +278,7 @@ if (PAGE === 'login.html') {
   document.addEventListener('DOMContentLoaded', () => {
     $('btnLogin')?.addEventListener('click', doLogin);
     $('pw')?.addEventListener('keydown', e => { if (e.key==='Enter') doLogin(); });
+    if (!navigator.credentials) { const b=$('btnPasskey'); if(b) b.style.display='none'; }
     $('btnPasskey')?.addEventListener('click', passkeyLogin);
   });
 } else if (!TOKEN) {
