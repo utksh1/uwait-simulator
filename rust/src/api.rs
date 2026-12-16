@@ -382,3 +382,59 @@ pub fn sanitize_name(raw: &str) -> String {
         cleaned
     }
 }
+
+/// Resolve any uwait credential (refresh token, web bearer token, or
+/// one-time extension claim code) into (access_token, refresh_token).
+pub async fn resolve_tokens(
+    client: &reqwest::Client,
+    raw: &str,
+) -> Option<(String, String)> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+
+    // 1) Refresh token
+    if let Some((at, rt)) = refresh_tokens(client, raw).await {
+        return Some((at, rt.unwrap_or_else(|| raw.to_string())));
+    }
+
+    // 2) One-time extension claim code
+    if let Some(pair) = claim_tokens(client, raw).await {
+        return Some(pair);
+    }
+
+    // 3) Web bearer token -> extension connect -> claim code -> tokens
+    let res = client
+        .post(format!("{API_BASE}/auth/extension/connect"))
+        .header("Authorization", format!("Bearer {raw}"))
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let data: Value = res.json().await.ok()?;
+    let code = data.get("code")?.as_str()?;
+    claim_tokens(client, code).await
+}
+
+async fn claim_tokens(client: &reqwest::Client, code: &str) -> Option<(String, String)> {
+    let res = client
+        .post(format!("{API_BASE}/auth/extension/claim"))
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let data: Value = res.json().await.ok()?;
+    let at = data.get("accessToken")?.as_str()?.to_string();
+    let rt = data
+        .get("refreshToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    Some((at, rt))
+}

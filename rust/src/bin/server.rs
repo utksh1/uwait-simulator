@@ -449,64 +449,45 @@ async fn api_user_add(
     check_auth(&state, &headers).await?;
 
     // Verify credentials against uwait BEFORE adding — reject bad tokens.
+    // Accepts refresh tokens, web bearer tokens, and one-time claim codes.
     let mut access_token = body.access_token;
     let mut refresh_token = body.refresh_token;
     if refresh_token.is_none() && access_token.is_none() {
         return Ok(Json(json!({ "success": false, "error": "accessToken or refreshToken is required" })));
     }
-    if let Some(rt) = refresh_token.as_deref() {
-        match uwait_simulator::api::refresh_tokens(&state.client, rt).await {
-            Some((at, new_rt)) => {
+    if let Some(raw) = refresh_token.clone().or_else(|| access_token.clone()) {
+        match uwait_simulator::api::resolve_tokens(&state.client, &raw).await {
+            Some((at, rt)) => {
                 access_token = Some(at);
-                if new_rt.is_some() {
-                    refresh_token = new_rt;
-                }
+                refresh_token = if rt.is_empty() { refresh_token } else { Some(rt) };
             }
             None => {
-                // Not a refresh token — maybe it's a one-time extension claim code.
-                let claim = state
-                    .client
-                    .post(format!("{}/auth/extension/claim", uwait_simulator::api::API_BASE))
-                    .json(&json!({ "code": rt }))
-                    .send()
-                    .await;
-                match claim {
-                    Ok(res) if res.status().is_success() => {
-                        if let Ok(data) = res.json::<Value>().await {
-                            access_token = data
-                                .get("accessToken")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string);
-                            refresh_token = data
-                                .get("refreshToken")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string);
+                // Access-token-only fallback: a plain JWT won't work with
+                // extension/connect, so verify it against /wallet instead.
+                if refresh_token.is_none() {
+                    if let Some(at) = access_token.as_deref() {
+                        let ok = state
+                            .client
+                            .get(format!("{}/wallet", uwait_simulator::api::API_BASE))
+                            .header("Authorization", format!("Bearer {at}"))
+                            .send()
+                            .await
+                            .map(|r| r.status().is_success())
+                            .unwrap_or(false);
+                        if !ok {
+                            return Ok(Json(json!({
+                                "success": false,
+                                "error": "access token rejected by uwait"
+                            })));
                         }
                     }
-                    _ => {
-                        return Ok(Json(json!({
-                            "success": false,
-                            "error": "token rejected by uwait — not a valid refresh token or claim code"
-                        })));
-                    }
+                } else {
+                    return Ok(Json(json!({
+                        "success": false,
+                        "error": "token rejected by uwait — not a valid refresh token, web token, or claim code"
+                    })));
                 }
             }
-        }
-    } else if let Some(at) = access_token.as_deref() {
-        // No refresh token — verify the access token is still valid.
-        let ok = state
-            .client
-            .get(format!("{}/wallet", uwait_simulator::api::API_BASE))
-            .header("Authorization", format!("Bearer {at}"))
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false);
-        if !ok {
-            return Ok(Json(json!({
-                "success": false,
-                "error": "access token rejected by uwait — check the token"
-            })));
         }
     }
 
