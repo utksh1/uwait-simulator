@@ -404,10 +404,42 @@ pub async fn resolve_tokens(
         return Some(pair);
     }
 
-    // 3) Web bearer token -> extension connect -> claim code -> tokens
+    // 3) Magic-link sign-in token -> web access token -> connect -> claim
+    if let Some(web_at) = magic_link_verify(client, raw).await {
+        if let Some(pair) = web_token_to_pair(client, &web_at).await {
+            return Some(pair);
+        }
+    }
+
+    // 4) Web bearer token -> extension connect -> claim code -> tokens
+    web_token_to_pair(client, raw).await
+}
+
+/// Exchange a magic-link token for a web access token.
+async fn magic_link_verify(client: &reqwest::Client, token: &str) -> Option<String> {
+    let res = client
+        .post(format!("{API_BASE}/auth/magic-link/verify"))
+        .json(&serde_json::json!({ "token": token }))
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let data: Value = res.json().await.ok()?;
+    data.get("accessToken")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+}
+
+/// Origin header required by /auth/extension/claim (uwait Chrome extension ID).
+const EXT_ORIGIN: &str = "chrome-extension://dppjboffbjkaegafhibbpnjbcbkbkgkb";
+
+/// Web access token -> /auth/extension/connect -> claim code -> token pair.
+async fn web_token_to_pair(client: &reqwest::Client, web_at: &str) -> Option<(String, String)> {
     let res = client
         .post(format!("{API_BASE}/auth/extension/connect"))
-        .header("Authorization", format!("Bearer {raw}"))
+        .header("Authorization", format!("Bearer {web_at}"))
         .send()
         .await
         .ok()?;
@@ -418,9 +450,6 @@ pub async fn resolve_tokens(
     let code = data.get("code")?.as_str()?;
     claim_tokens(client, code).await
 }
-
-/// Origin header required by /auth/extension/claim (uwait Chrome extension ID).
-const EXT_ORIGIN: &str = "chrome-extension://dppjboffbjkaegafhibbpnjbcbkbkgkb";
 
 async fn claim_tokens(client: &reqwest::Client, code: &str) -> Option<(String, String)> {
     let res = client
