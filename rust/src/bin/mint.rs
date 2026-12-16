@@ -63,12 +63,17 @@ async fn post_json(client: &reqwest::Client, url: &str, body: Value) -> reqwest:
 }
 
 async fn claim(client: &reqwest::Client, code: &str) -> (Option<String>, Option<String>) {
-    let res = post_json(
-        client,
-        &format!("{API_BASE}/auth/extension/claim"),
-        json!({ "code": code }),
-    )
-    .await;
+    let res = client
+        .post(format!("{API_BASE}/auth/extension/claim"))
+        .header("Content-Type", "application/json")
+        .header(
+            "Origin",
+            "chrome-extension://dppjboffbjkaegafhibbpnjbcbkbkgkb",
+        )
+        .json(&json!({ "code": code }))
+        .send()
+        .await
+        .expect("request failed");
     if !res.status().is_success() {
         eprintln!(
             "auth/extension/claim failed ({}): {}",

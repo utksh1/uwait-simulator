@@ -419,9 +419,13 @@ pub async fn resolve_tokens(
     claim_tokens(client, code).await
 }
 
+/// Origin header required by /auth/extension/claim (uwait Chrome extension ID).
+const EXT_ORIGIN: &str = "chrome-extension://dppjboffbjkaegafhibbpnjbcbkbkgkb";
+
 async fn claim_tokens(client: &reqwest::Client, code: &str) -> Option<(String, String)> {
     let res = client
         .post(format!("{API_BASE}/auth/extension/claim"))
+        .header("Origin", EXT_ORIGIN)
         .json(&serde_json::json!({ "code": code }))
         .send()
         .await
