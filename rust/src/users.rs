@@ -412,8 +412,11 @@ async fn tick(
         state.last_cfg_sync = now_ms();
     }
 
-    // Server cooldown + wide random jitter so cycles don't look robotic
-    let target_cycle_ms = state.runtime_cfg.cooldown_ms + fastrand::u64(2_000..15_000);
+    // Random 180–240s gap between impressions (always >= server cooldown)
+    let target_cycle_ms = state
+        .runtime_cfg
+        .cooldown_ms
+        .max(fastrand::u64(180_000..=240_000));
     let elapsed = now_ms() - state.last_impression_at;
     if state.last_impression_at > 0 && elapsed < target_cycle_ms {
         if sleep_cancellable(target_cycle_ms - elapsed, cancel).await {

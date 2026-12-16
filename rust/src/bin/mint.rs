@@ -11,15 +11,105 @@ fn ask(prompt: &str) -> io::Result<String> {
     Ok(line.trim().to_string())
 }
 
-async fn save_account(access_token: &str, refresh_token: &str) {
+fn find_username(v: &Value) -> Option<String> {
+    match v {
+        Value::Object(map) => {
+            for key in [
+                "username",
+                "userName",
+                "displayName",
+                "display_name",
+                "pseudo",
+                "email",
+                "name",
+            ] {
+                if let Some(s) = map.get(key).and_then(|v| v.as_str()) {
+                    let s = s.trim();
+                    if s.is_empty() {
+                        continue;
+                    }
+                    if key == "email" {
+                        if let Some(local) = s.split('@').next() {
+                            if !local.is_empty() {
+                                return Some(local.to_string());
+                            }
+                        }
+                        continue;
+                    }
+                    return Some(s.to_string());
+                }
+            }
+            map.values().find_map(find_username)
+        }
+        Value::Array(arr) => arr.iter().find_map(find_username),
+        _ => None,
+    }
+}
+
+async fn fetch_username(client: &reqwest::Client, access_token: &str) -> Option<String> {
+    for ep in [
+        "/wallet",
+        "/auth/me",
+        "/me",
+        "/user",
+        "/users/me",
+        "/profile",
+    ] {
+        let Ok(res) = client
+            .get(format!("{API_BASE}{ep}"))
+            .header("Authorization", format!("Bearer {access_token}"))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !res.status().is_success() {
+            continue;
+        }
+        if let Ok(v) = res.json::<Value>().await {
+            if let Some(name) = find_username(&v) {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn sanitize_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('_').to_string();
+    if cleaned.is_empty() {
+        "uwait_user".to_string()
+    } else {
+        cleaned
+    }
+}
+
+async fn save_account(access_token: &str, refresh_token: &str, username: Option<String>) {
     let mut accounts = uwait_simulator::db::load_config().await;
 
-    // Pick a unique account name
-    let suffix = uwait_simulator::api::now_ms().to_string();
-    let mut name = format!("uwait_account_{}", &suffix[suffix.len() - 4..]);
+    // Prefer the real uwait username; fall back to a generated label
+    let base = username
+        .as_deref()
+        .map(sanitize_name)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let suffix = uwait_simulator::api::now_ms().to_string();
+            format!("uwait_account_{}", &suffix[suffix.len() - 4..])
+        });
+    let mut name = base.clone();
     let mut n = 2;
     while accounts.iter().any(|a| a.name == name) {
-        name = format!("uwait_account_{}_{n}", &suffix[suffix.len() - 4..]);
+        name = format!("{base}_{n}");
         n += 1;
     }
 
@@ -149,7 +239,9 @@ async fn main() {
             };
             let code = extension_connect(&client, &web_token).await;
             let (at, rt) = claim(&client, &code).await;
-            save_account(&at.unwrap_or_default(), &rt.unwrap_or_default()).await;
+            let at = at.unwrap_or_default();
+            let username = fetch_username(&client, &at).await;
+            save_account(&at, &rt.unwrap_or_default(), username).await;
         }
         "2" => {
             let raw = ask("Paste Refresh Token or Web Bearer Token: ").unwrap_or_default();
@@ -174,20 +266,25 @@ async fn main() {
                     .get("refreshToken")
                     .and_then(|v| v.as_str())
                     .unwrap_or(&tok);
-                save_account(at, rt).await;
+                let username = fetch_username(&client, at).await;
+                save_account(at, rt, username).await;
             } else {
                 // Try as web Bearer token -> connect -> claim
                 let refresh_status = res.status();
                 let code = extension_connect(&client, &tok).await;
                 let _ = refresh_status;
                 let (at, rt) = claim(&client, &code).await;
-                save_account(&at.unwrap_or_default(), &rt.unwrap_or_default()).await;
+                let at = at.unwrap_or_default();
+                let username = fetch_username(&client, &at).await;
+                save_account(&at, &rt.unwrap_or_default(), username).await;
             }
         }
         "3" => {
             let code = ask("Paste Claim Code: ").unwrap_or_default();
             let (at, rt) = claim(&client, &code).await;
-            save_account(&at.unwrap_or_default(), &rt.unwrap_or_default()).await;
+            let at = at.unwrap_or_default();
+            let username = fetch_username(&client, &at).await;
+            save_account(&at, &rt.unwrap_or_default(), username).await;
         }
         _ => {
             eprintln!("Invalid option.");
