@@ -412,7 +412,8 @@ async fn tick(
         state.last_cfg_sync = now_ms();
     }
 
-    let target_cycle_ms = state.runtime_cfg.cooldown_ms + 2000 + fastrand::u64(0..800);
+    // Server cooldown + wide random jitter so cycles don't look robotic
+    let target_cycle_ms = state.runtime_cfg.cooldown_ms + fastrand::u64(2_000..15_000);
     let elapsed = now_ms() - state.last_impression_at;
     if state.last_impression_at > 0 && elapsed < target_cycle_ms {
         if sleep_cancellable(target_cycle_ms - elapsed, cancel).await {
@@ -499,7 +500,8 @@ async fn tick(
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0) as u64;
 
-    let visible_ms = state.runtime_cfg.min_visible_ms + 500 + fastrand::u64(0..400);
+    // Randomized dwell time around minVisibleMs
+    let visible_ms = state.runtime_cfg.min_visible_ms + fastrand::u64(400..3_000);
     if sleep_cancellable(visible_ms, cancel).await {
         return Ok(());
     }
@@ -562,6 +564,18 @@ async fn tick(
     );
 
     state.surface_cursor += 1;
+
+    // Occasional long "human" break (~5% of cycles) to break timing patterns
+    if fastrand::f64() < 0.05 {
+        let break_ms = fastrand::u64(30_000..180_000);
+        let _ = events.send(UserEvent::Log {
+            user: Some(name.to_string()),
+            message: format!("Taking a break for {}s", break_ms / 1000),
+        });
+        if sleep_cancellable(break_ms, cancel).await {
+            return Ok(());
+        }
+    }
     Ok(())
 }
 
