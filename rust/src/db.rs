@@ -163,7 +163,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("uwait-db-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
-        std::env::set_var("UWAIT_CONFIG_PATH", &path);
+        // SAFETY: test-only env mutation before any threads read it.
+        unsafe { std::env::set_var("UWAIT_CONFIG_PATH", &path) };
 
         let profiles = vec![
             Profile {
@@ -171,12 +172,16 @@ mod tests {
                 access_token: Some("at".into()),
                 refresh_token: Some("rt".into()),
                 scale: 2,
+                cooldown_ms: None,
+                min_visible_ms: None,
             },
             Profile {
                 name: "acct_b".into(),
                 access_token: None,
                 refresh_token: None,
                 scale: 3,
+                cooldown_ms: None,
+                min_visible_ms: None,
             },
         ];
 
@@ -192,7 +197,8 @@ mod tests {
         assert_eq!(loaded[1].name, "acct_b");
         assert_eq!(loaded[1].scale, 3); // default applied
 
-        std::env::remove_var("UWAIT_CONFIG_PATH");
+        // SAFETY: test-only env mutation.
+        unsafe { std::env::remove_var("UWAIT_CONFIG_PATH") };
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
