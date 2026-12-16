@@ -140,17 +140,58 @@ fn append_stats_line(line: &str) {
     }
 }
 
+/// Drop all persisted stats lines for a removed account.
+fn remove_stats_for(name: &str) {
+    let path = stats_path();
+    let Ok(contents) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let kept: Vec<&str> = contents
+        .lines()
+        .filter(|line| {
+            serde_json::from_str::<Value>(line)
+                .ok()
+                .and_then(|v| {
+                    v.get("profileName")
+                        .and_then(|p| p.as_str())
+                        .map(|p| p != name)
+                })
+                .unwrap_or(true)
+        })
+        .collect();
+    if kept.len() != contents.lines().count() {
+        let _ = std::fs::write(&path, kept.join("\n") + "\n");
+    }
+}
+
+/// Remove a user's dashboard state (earnings profile, client, status).
+fn prune_user_state(inner: &mut AppInner, name: &str) {
+    inner.profiles.remove(name);
+    inner.clients.remove(name);
+    inner.user_status.remove(name);
+}
+
 /// Replay persisted earnings events on boot (latest snapshot per user wins).
+/// Only restores accounts still present in config — deleted users stay deleted.
 async fn load_persisted_stats(state: &AppState) {
     let Ok(contents) = std::fs::read_to_string(stats_path()) else {
         return;
     };
+    let configured: std::collections::HashSet<String> = state
+        .manager
+        .store_all()
+        .await
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
     let mut latest: HashMap<String, Value> = HashMap::new();
     for line in contents.lines() {
         if let Ok(msg) = serde_json::from_str::<Value>(line) {
             if msg.get("type").and_then(|v| v.as_str()) == Some("earnings") {
                 if let Some(name) = msg.get("profileName").and_then(|v| v.as_str()) {
-                    latest.insert(name.to_string(), msg);
+                    if configured.contains(name) {
+                        latest.insert(name.to_string(), msg);
+                    }
                 }
             }
         }
@@ -318,7 +359,25 @@ async fn api_config(
     check_auth(&state, &headers).await?;
     let profiles: Vec<Profile> =
         serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let old_names: std::collections::HashSet<String> = state
+        .manager
+        .store_all()
+        .await
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    let new_names: std::collections::HashSet<String> =
+        profiles.iter().map(|p| p.name.clone()).collect();
     state.manager.replace_config(profiles).await;
+    {
+        let mut inner = state.inner.lock().await;
+        for name in old_names.difference(&new_names) {
+            prune_user_state(&mut inner, name);
+        }
+    }
+    for name in old_names.difference(&new_names) {
+        remove_stats_for(name);
+    }
     Ok(Json(json!({ "success": true })))
 }
 
@@ -455,6 +514,11 @@ async fn api_user_remove(
 ) -> Result<Json<Value>, StatusCode> {
     check_auth(&state, &headers).await?;
     let ok = state.manager.remove_account(&name).await;
+    if ok {
+        remove_stats_for(&name);
+        let mut inner = state.inner.lock().await;
+        prune_user_state(&mut inner, &name);
+    }
     Ok(Json(json!({ "success": ok })))
 }
 
