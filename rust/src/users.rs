@@ -417,11 +417,11 @@ async fn tick(
         state.last_cfg_sync = now_ms();
     }
 
-    // Random 120–150s gap between impressions (always >= server cooldown)
+    // Random 240–300s gap between impressions (always >= server cooldown)
     let target_cycle_ms = state
         .runtime_cfg
         .cooldown_ms
-        .max(fastrand::u64(120_000..=150_000));
+        .max(fastrand::u64(240_000..=300_000));
     let fire_at = if state.last_impression_at > 0 {
         state.last_impression_at + target_cycle_ms
     } else {
