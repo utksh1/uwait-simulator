@@ -534,6 +534,50 @@ async fn api_user_add(
     }
 }
 
+#[derive(serde::Deserialize)]
+struct MagicLinkBody {
+    email: String,
+    #[serde(rename = "referralCode")]
+    referral_code: Option<String>,
+}
+
+/// Proxy uwait's magic-link request so new accounts can be paired from the UI.
+async fn api_magic_link(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MagicLinkBody>,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers).await?;
+    let email = body.email.trim();
+    if !email.contains('@') {
+        return Ok(Json(json!({ "success": false, "error": "valid email required" })));
+    }
+    let mut payload = json!({
+        "email": email,
+        "intendedRole": "user",
+        "locale": "en",
+    });
+    if let Some(rc) = body.referral_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        payload["referralCode"] = json!(rc);
+    }
+    match state
+        .client
+        .post(format!("{}/auth/magic-link", uwait_simulator::api::API_BASE))
+        .json(&payload)
+        .send()
+        .await
+    {
+        Ok(res) if res.status().is_success() => {
+            Ok(Json(json!({ "success": true, "message": "magic link sent — check the inbox" })))
+        }
+        Ok(res) => Ok(Json(json!({
+            "success": false,
+            "error": format!("uwait rejected request (HTTP {})", res.status())
+        }))),
+        Err(e) => Ok(Json(json!({ "success": false, "error": e.to_string() }))),
+    }
+}
+
 async fn api_user_remove(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -766,6 +810,7 @@ async fn main() {
         .route("/api/config", post(api_config))
         .route("/api/metrics", get(api_metrics))
         .route("/api/users", get(api_users).post(api_user_add))
+        .route("/api/magic-link", post(api_magic_link))
         .route("/api/users/{name}/start", post(api_user_start))
         .route("/api/users/{name}/stop", post(api_user_stop))
         .route("/api/users/{name}/restart", post(api_user_restart))

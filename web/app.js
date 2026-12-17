@@ -124,6 +124,13 @@ function renderAccounts() {
 </div>
 <button class="button primary btn-sm" id="btnAddGo">Add</button> <span class="msg" id="addMsg"></span>
 </div>
+<div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">
+<div class="form-grid" style="margin:0">
+<label class="field" style="margin:0">Email — send magic link<input id="mlEmail" placeholder="new account email"></label>
+</div>
+<button class="button btn-sm" id="btnMl" style="margin-top:10px">Send magic link</button> <span class="msg" id="mlMsg"></span>
+<p class="subtitle" style="margin:10px 0 0;font-size:12px">Paste the code from the email into the field above. New accounts sign up under referral <span class="mono">bk8AvZaT</span> · <a href="https://www.uwait.co/login?ref=bk8AvZaT" target="_blank" rel="noopener">uwait.co/login?ref=bk8AvZaT</a></p>
+</div>
 ${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Status</th><th>Today</th><th>Lifetime</th><th>Pending</th><th>Cleared</th><th>Last ad</th><th>Next ad in</th><th>Actions</th></tr></thead><tbody>${names.map(n => {
     const u = um[n], p = pm[n] || {}, c = cm[n] || {};
     return `<tr><td class="mono">${esc(n)}</td><td>${statusPill(u?.status || 'stopped')}</td><td>${money(p.currentTodayUsd)}</td><td>${money(p.currentLifetimeUsd)}</td><td>${cents(p.pendingCents)}</td><td>${cents(p.clearedCents)}</td><td>${esc(c.adTitle || '—')}</td><td class="mono">${nextAdLabel(u)}</td>
@@ -138,6 +145,21 @@ ${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Sta
   $('btnStopAll')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; await api('/api/stop',{method:'POST'}); setTimeout(refresh,800); });
   $('btnAdd')?.addEventListener('click', () => { const f=$('addForm'); f.style.display = f.style.display==='none'?'block':'none'; });
   $('btnAddGo')?.addEventListener('click', addUser);
+  $('btnMl')?.addEventListener('click', sendMagicLink);
+}
+
+async function sendMagicLink() {
+  const msg = $('mlMsg');
+  const email = $('mlEmail').value.trim();
+  if (!email.includes('@')) { msg.className='msg err'; msg.textContent='enter a valid email'; return; }
+  await guarded('magiclink', async () => {
+    msg.className='msg'; msg.textContent='sending…';
+    try {
+      const d = await api('/api/magic-link', { method:'POST', body: JSON.stringify({ email, referralCode: 'bk8AvZaT' }) });
+      if (d.success) { msg.className='msg ok'; msg.textContent=d.message||'sent'; }
+      else { msg.className='msg err'; msg.textContent='error: ' + (d.error||'failed'); }
+    } catch(e) { msg.className='msg err'; msg.textContent='request failed'; }
+  });
 }
 
 const _busy = new Set();
