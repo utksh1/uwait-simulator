@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Register account · uwait</title>
+<style>
+* { box-sizing: border-box; }
+:root {
+  --ink: #202251;
+  --muted: #747889;
+  --primary: #3430bd;
+  --mint: #5be6c7;
+}
+body {
+  margin: 0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  background: #fcfbf9;
+  color: var(--ink);
+}
+.auth {
+  display: grid;
+  grid-template-columns: 45% 55%;
+  min-height: 100vh;
+  min-height: 100svh;
+}
+.art {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-start;
+  padding: 48px 64px;
+  background: radial-gradient(ellipse at 0 83%, #1b999e 0, transparent 52%),
+              radial-gradient(ellipse at 110% 90%, #a269fa 0, transparent 48%),
+              linear-gradient(145deg,#21215c 0%,#252a80 49%,#5140ce 100%);
+}
+.art::before {
+  content: "";
+  position: absolute;
+  z-index: -2;
+  inset: 0;
+  background-image: linear-gradient(rgba(255,255,255,.075) 1px,transparent 1px),
+                    linear-gradient(90deg,rgba(255,255,255,.075) 1px,transparent 1px);
+  background-size: 42px 42px;
+  mask-image: radial-gradient(ellipse at 55% 54%, black, transparent 85%);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 20px;
+  color: #fff;
+  font-size: clamp(28px,3vw,44px);
+  font-weight: 780;
+  letter-spacing: -1.5px;
+  z-index: 1;
+  text-decoration: none;
+}
+.diamond {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 3px solid currentColor;
+  transform: rotate(45deg);
+  flex: 0 0 32px;
+}
+.diamond::before {
+  content: "";
+  width: 19px;
+  height: 19px;
+  background: var(--mint);
+}
+.glass {
+  position: absolute;
+  z-index: -1;
+  border: 1.5px solid rgba(215,249,255,.64);
+  border-radius: 72px;
+  box-shadow: inset 0 1px 18px rgba(255,255,255,.18), 0 30px 70px rgba(18,21,76,.16);
+}
+.glass.one {
+  width: 94%;
+  height: 43%;
+  top: 12%;
+  left: 56%;
+  transform: skewY(-20deg);
+  background: linear-gradient(130deg,rgba(116,220,255,.80),rgba(100,71,227,.70) 60%,rgba(127,118,247,.33));
+}
+.glass.two {
+  width: 57%;
+  height: 47%;
+  top: 37%;
+  left: 30%;
+  transform: skewY(18deg);
+  background: linear-gradient(150deg,rgba(115,170,255,.38),rgba(98,229,229,.36) 55%,rgba(168,152,255,.55));
+  backdrop-filter: blur(12px);
+}
+.glass.three {
+  width: 112%;
+  height: 49%;
+  top: 59%;
+  left: -42%;
+  transform: skewY(-20deg);
+  background: linear-gradient(140deg,rgba(85,244,215,.94),rgba(79,207,224,.55) 45%,rgba(118,125,255,.65));
+  backdrop-filter: blur(14px);
+}
+.content {
+  display: grid;
+  position: relative;
+  isolation: isolate;
+  place-items: center;
+  overflow: hidden;
+  padding: 64px 48px;
+  background: #fcfbf9;
+}
+.content::before, .content::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  width: 70%;
+  height: 28%;
+  background: linear-gradient(135deg,rgba(94,225,190,.22),rgba(94,225,190,.035));
+  border-radius: 50%;
+  pointer-events: none;
+}
+.content::before { top: -15%; right: -24%; transform: rotate(32deg); }
+.content::after { bottom: -19%; right: -7%; transform: rotate(-19deg); }
+.form-wrap { width: min(100%, 500px); }
+.form-header { text-align: center; margin-bottom: 34px; }
+.form-header .diamond { display: inline-grid; margin-bottom: 26px; width: 39px; height: 39px; color: #373283; }
+.form-header .diamond::before { width: 22px; height: 22px; }
+h1 { margin: 0; font-size: clamp(30px, 3.6vw, 44px); line-height: 1.13; font-weight: 780; letter-spacing: -1.6px; }
+.form-header p { margin: 14px 0 0; color: var(--muted); font-size: 17px; }
+label { display: block; margin-bottom: 10px; font-size: 15px; font-weight: 650; }
+.field { margin-bottom: 18px; }
+.field input {
+  width: 100%;
+  height: 56px;
+  border: 1.5px solid #d1d1dc;
+  border-radius: 13px;
+  background: #fff;
+  color: var(--ink);
+  padding: 0 18px;
+  font: inherit;
+  font-size: 16px;
+}
+.field input:focus { border-color: #5650d2; outline: 3px solid #3430bd17; }
+.hint { margin: 6px 0 0; color: var(--muted); font-size: 13px; }
+button { font: inherit; cursor: pointer; }
+.create {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 58px;
+  border-radius: 13px;
+  font-weight: 700;
+  font-size: 16px;
+  background: var(--primary);
+  color: white;
+  border: 1px solid var(--primary);
+  box-shadow: 0 10px 20px rgba(52,48,189,.17);
+}
+.create:disabled { opacity: .6; cursor: default; }
+.link-row { text-align: center; margin-top: 18px; }
+.link-row a { color: var(--primary); font-size: 14px; font-weight: 600; text-decoration: none; }
+.link-row a:hover { text-decoration: underline; }
+
+/* step tracker */
+.steps { margin-top: 30px; display: none; }
+.steps.show { display: block; }
+.step {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 4px;
+  border-bottom: 1px solid #eceaf4;
+}
+.step:last-child { border-bottom: 0; }
+.step .dot {
+  width: 26px; height: 26px; flex: 0 0 26px;
+  border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 13px; font-weight: 700;
+  border: 2px solid #d1d1dc;
+  color: #a7a9bd;
+  background: #fff;
+}
+.step.active .dot { border-color: var(--primary); color: var(--primary); }
+.step.active .dot::after {
+  content: ""; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--primary); animation: pulse 1s ease-in-out infinite;
+}
+.step.done .dot { border-color: #1b9e77; background: #1b9e77; color: #fff; }
+.step.done .dot::before { content: "✓"; }
+.step.failed .dot { border-color: #c0392b; background: #c0392b; color: #fff; }
+.step.failed .dot::before { content: "✕"; }
+.step .label { font-size: 15px; font-weight: 600; }
+.step .sub { display: block; font-size: 12.5px; color: var(--muted); font-weight: 500; margin-top: 2px; }
+.step.pending .label { color: #a7a9bd; font-weight: 500; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .25; } }
+
+.result { margin-top: 22px; padding: 16px 18px; border-radius: 13px; font-size: 15px; display: none; }
+.result.show { display: block; }
+.result.ok { background: #e7f7f0; border: 1px solid #bfe8d5; color: #14684a; }
+.result.err { background: #fdeeee; border: 1px solid #f3c8c8; color: #8f2b21; }
+.msg { text-align: center; font-size: 14px; margin-top: 14px; min-height: 18px; }
+.msg.err { color: #c0392b; }
+@media (max-width: 800px) {
+  .auth { grid-template-columns: 1fr; }
+  .art { min-height: 150px; padding: 26px 30px; }
+  .art .glass.one { left: 45%; top: -35%; height: 160%; width: 70%; }
+  .art .glass.two { left: 35%; top: 22%; height: 145%; width: 40%; }
+  .art .glass.three { left: 1%; top: 55%; height: 125%; width: 60%; }
+  .content { min-height: calc(100svh - 150px); padding: 44px 24px; }
+}
+</style>
+</head>
+<body>
+<main class="auth">
+  <section class="art" aria-label="uwait">
+    <a class="brand" href="index.html"><span class="diamond" aria-hidden="true"></span>uwait</a>
+    <div class="glass one" aria-hidden="true"></div>
+    <div class="glass two" aria-hidden="true"></div>
+    <div class="glass three" aria-hidden="true"></div>
+  </section>
+  <section class="content">
+    <div class="form-wrap">
+      <header class="form-header">
+        <span class="diamond" aria-hidden="true"></span>
+        <h1>Register account</h1>
+        <p>Auto-paired via magic link — no codes to paste</p>
+      </header>
+      <div class="field">
+        <label for="email">Email</label>
+        <input id="email" type="email" placeholder="name (auto @utksh.in) or full@email.com" autocomplete="off">
+        <p class="hint">Type just the prefix — <span id="domainHint">@utksh.in</span> is added automatically.</p>
+      </div>
+      <div class="field">
+        <label for="accName">Account name (optional)</label>
+        <input id="accName" type="text" placeholder="auto-detected from uwait" autocomplete="off">
+      </div>
+      <button class="create" id="btnCreate" type="button">Create account</button>
+      <div class="steps" id="steps">
+        <div class="step pending" data-step="send"><span class="dot"></span><div><span class="label">Send magic link</span><span class="sub" data-sub="send">Requesting sign-in email from uwait…</span></div></div>
+        <div class="step pending" data-step="wait_email"><span class="dot"></span><div><span class="label">Fetch code from Gmail</span><span class="sub" data-sub="wait_email">Polling inbox for the uwait email…</span></div></div>
+        <div class="step pending" data-step="exchange"><span class="dot"></span><div><span class="label">Exchange code for tokens</span><span class="sub" data-sub="exchange">Verifying magic link and claiming extension tokens…</span></div></div>
+        <div class="step pending" data-step="add_account"><span class="dot"></span><div><span class="label">Create account</span><span class="sub" data-sub="add_account">Saving profile and starting worker…</span></div></div>
+      </div>
+      <div class="result" id="result"></div>
+      <p class="msg" id="msg"></p>
+      <div class="link-row"><a href="accounts.html">← Back to accounts</a></div>
+    </div>
+  </section>
+</main>
+<script>
+const TOKEN = localStorage.getItem('uwait_token') || '';
+if (!TOKEN) location.href = 'login.html';
+
+const $ = (id) => document.getElementById(id);
+const STEP_ORDER = ['send', 'wait_email', 'exchange', 'add_account'];
+let jobTimer = null;
+
+function setStep(step, state, sub) {
+  document.querySelectorAll('.step').forEach(el => {
+    const s = el.dataset.step;
+    const idx = STEP_ORDER.indexOf(s);
+    const cur = STEP_ORDER.indexOf(step);
+    el.classList.remove('active', 'done', 'failed');
+    if (state === 'failed' && s === step) el.classList.add('failed');
+    else if (idx < cur || (step === 'done' && idx >= 0)) el.classList.add('done');
+    else if (idx === cur && state !== 'failed') el.classList.add('active');
+    else el.classList.add('pending');
+    if (sub !== undefined) {
+      const subEl = el.querySelector('[data-sub="' + s + '"]');
+      if (subEl) subEl.textContent = sub;
+    }
+  });
+}
+
+function showResult(kind, html) {
+  const r = $('result');
+  r.className = 'result show ' + kind;
+  r.innerHTML = html;
+}
+
+async function start() {
+  let email = $('email').value.trim();
+  if (!email.includes('@')) email = email.replace(/[^a-zA-Z0-9._+-]/g, '') + '@utksh.in';
+  if (!email.includes('@')) { $('msg').className='msg err'; $('msg').textContent='enter a valid email'; return; }
+  const name = $('accName').value.trim() || undefined;
+  $('btnCreate').disabled = true;
+  $('msg').textContent = '';
+  $('result').className = 'result';
+  $('steps').classList.add('show');
+  STEP_ORDER.forEach(s => setStep(s, 'pending'));
+  setStep('send', 'active');
+
+  try {
+    const res = await fetch('/api/magic-auto', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + TOKEN },
+      body: JSON.stringify({ email, name, referralCode: 'bk8AvZaT' }),
+    });
+    if (res.status === 401) { localStorage.removeItem('uwait_token'); location.href = 'login.html'; return; }
+    const d = await res.json();
+    if (!d.success) {
+      setStep('send', 'failed');
+      showResult('err', 'Failed at <strong>Send magic link</strong>: ' + escHtml(d.error || 'request failed'));
+      $('btnCreate').disabled = false;
+      return;
+    }
+    pollJob(d.job);
+  } catch (e) {
+    setStep('send', 'failed');
+    showResult('err', 'Failed at <strong>Send magic link</strong>: network error');
+    $('btnCreate').disabled = false;
+  }
+}
+
+function escHtml(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function pollJob(id) {
+  try {
+    const res = await fetch('/api/magic-auto/' + encodeURIComponent(id), {
+      headers: { 'Authorization': 'Bearer ' + TOKEN },
+    });
+    if (res.status === 401) { localStorage.removeItem('uwait_token'); location.href = 'login.html'; return; }
+    const d = await res.json();
+    if (d.step === 'wait_email') {
+      setStep('wait_email', 'active', 'Checking Gmail… attempt ' + (d.attempt || 1));
+      setStep('send', 'done');
+    } else if (d.step === 'exchange') {
+      setStep('exchange', 'active');
+      setStep('wait_email', 'done');
+    } else if (d.step === 'add_account') {
+      setStep('add_account', 'active');
+      setStep('exchange', 'done');
+    } else if (d.step === 'done') {
+      STEP_ORDER.forEach(s => setStep(s, 'done'));
+      showResult('ok', 'Account <strong>' + escHtml(d.name || 'created') + '</strong> added and started. <a href="accounts.html" style="color:#14684a">View accounts →</a>');
+      $('btnCreate').disabled = false;
+      return;
+    } else if (d.failed) {
+      setStep(d.step, 'failed');
+      const stepName = { send: 'Send magic link', wait_email: 'Fetch code from Gmail', exchange: 'Exchange code for tokens', add_account: 'Create account' }[d.step] || d.step;
+      showResult('err', 'Failed at <strong>' + escHtml(stepName) + '</strong>: ' + escHtml(d.error || 'unknown error') + '<br><button class="create" id="btnRetry" type="button" style="margin-top:14px;height:46px">Try again</button>');
+      $('btnCreate').disabled = false;
+      $('btnRetry')?.addEventListener('click', () => { $('result').className='result'; start(); });
+      return;
+    }
+    jobTimer = setTimeout(() => pollJob(id), 2000);
+  } catch (e) {
+    jobTimer = setTimeout(() => pollJob(id), 3000);
+  }
+}
+
+$('btnCreate').addEventListener('click', start);
+$('email').addEventListener('keydown', e => { if (e.key === 'Enter') start(); });
+
+// prefill from ?email=
+const pre = new URLSearchParams(location.search).get('email');
+if (pre) $('email').value = pre;
+</script>
+</body>
+</html>

@@ -23,7 +23,7 @@ function shell(active) {
   return `<div class="shell">
 <aside class="sidebar">
 <a class="brand" href="index.html"><span class="brand-mark">≋</span>uwait</a>
-<nav class="nav" aria-label="Main navigation">${nav('index.html','⌂','Overview',active==='index.html'?'active':'')}${nav('accounts.html','♙','Accounts',active==='accounts.html'?'active':'')}${nav('earnings.html','▥','Earnings',active==='earnings.html'?'active':'')}${nav('clients.html','▣','Live clients',active==='clients.html'?'active':'')}${nav('logs.html','▤','Activity logs',active==='logs.html'?'active':'')}</nav>
+<nav class="nav" aria-label="Main navigation">${nav('index.html','⌂','Overview',active==='index.html'?'active':'')}${nav('accounts.html','♙','Accounts',active==='accounts.html'?'active':'')}${nav('register.html','✚','Register',active==='register.html'?'active':'')}${nav('earnings.html','▥','Earnings',active==='earnings.html'?'active':'')}${nav('clients.html','▣','Live clients',active==='clients.html'?'active':'')}${nav('logs.html','▤','Activity logs',active==='logs.html'?'active':'')}</nav>
 <div class="side-bottom"><nav class="nav" aria-label="Settings navigation">${nav('settings.html','⚙','Settings',active==='settings.html'?'active':'')}${nav('security.html','◇','Security',active==='security.html'?'active':'')}<a href="#" id="navLogout"><span class="nav-icon" aria-hidden="true">↪</span>Logout</a></nav></div>
 </aside>
 <main class="main" id="main"></main>
@@ -125,11 +125,8 @@ function renderAccounts() {
 <button class="button primary btn-sm" id="btnAddGo">Add</button> <span class="msg" id="addMsg"></span>
 </div>
 <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">
-<div class="form-grid" style="margin:0">
-<label class="field" style="margin:0">Email — send magic link<input id="mlEmail" placeholder="name (auto @utksh.in) or full@email.com"></label>
-</div>
-<button class="button btn-sm" id="btnMl" style="margin-top:10px">Auto-add account</button> <span class="msg" id="mlMsg"></span>
-<p class="subtitle" style="margin:10px 0 0;font-size:12px">Sends the magic link, reads the code from Gmail automatically and adds the account (~1 min). Referral <span class="mono">bk8AvZaT</span> · <a href="https://www.uwait.co/login?ref=bk8AvZaT" target="_blank" rel="noopener">uwait.co/login?ref=bk8AvZaT</a></p>
+<button class="button primary btn-sm" id="btnMl">+ Register new account</button>
+<p class="subtitle" style="margin:10px 0 0;font-size:12px">Opens the registration page — magic link is sent and the code is fetched from Gmail automatically. Referral <span class="mono">bk8AvZaT</span> · <a href="https://www.uwait.co/login?ref=bk8AvZaT" target="_blank" rel="noopener">uwait.co/login?ref=bk8AvZaT</a></p>
 </div>
 ${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Status</th><th>Today</th><th>Lifetime</th><th>Pending</th><th>Cleared</th><th>Last ad</th><th>Next ad in</th><th>Actions</th></tr></thead><tbody>${names.map(n => {
     const u = um[n], p = pm[n] || {}, c = cm[n] || {};
@@ -145,36 +142,7 @@ ${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Sta
   $('btnStopAll')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; await api('/api/stop',{method:'POST'}); setTimeout(refresh,800); });
   $('btnAdd')?.addEventListener('click', () => { const f=$('addForm'); f.style.display = f.style.display==='none'?'block':'none'; });
   $('btnAddGo')?.addEventListener('click', addUser);
-  $('btnMl')?.addEventListener('click', sendMagicLink);
-}
-
-async function sendMagicLink() {
-  const msg = $('mlMsg');
-  let email = $('mlEmail').value.trim();
-  if (!email.includes('@')) email = email.replace(/[^a-zA-Z0-9._+-]/g, '') + '@utksh.in';
-  if (!email.includes('@')) { msg.className='msg err'; msg.textContent='enter a valid email'; return; }
-  const name = $('nuName')?.value?.trim() || undefined;
-  await guarded('magiclink', async () => {
-    msg.className='msg'; msg.textContent='sending magic link…';
-    try {
-      // /api/magic-auto sends the link, polls Gmail for the code, claims it and adds the account.
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 170000);
-      const res = await fetch('/api/magic-auto', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (localStorage.getItem('uwait_token') || '') },
-        body: JSON.stringify({ email, name, referralCode: 'bk8AvZaT' }),
-        signal: ctrl.signal,
-      });
-      clearTimeout(timer);
-      const d = await res.json().catch(() => ({}));
-      if (d.success) { msg.className='msg ok'; msg.textContent='added: ' + (d.name || 'account'); $('mlEmail').value=''; setTimeout(refresh, 800); }
-      else { msg.className='msg err'; msg.textContent='error: ' + (d.error||'failed'); }
-    } catch(e) {
-      msg.className='msg err';
-      msg.textContent = e.name === 'AbortError' ? 'timed out waiting for the email — try again' : 'request failed';
-    }
-  });
+  $('btnMl')?.addEventListener('click', () => { location.href = 'register.html'; });
 }
 
 const _busy = new Set();

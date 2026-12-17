@@ -25,6 +25,8 @@ struct AppState {
     passkeys: Arc<PasskeyStore>,
     dashboard_password: Arc<String>,
     instance_name: String,
+    /// Background magic-auto jobs: id -> (last update, status JSON).
+    jobs: Arc<Mutex<HashMap<String, (std::time::Instant, Value)>>>,
 }
 
 struct AppInner {
@@ -621,8 +623,29 @@ struct MagicAutoBody {
     referral_code: Option<String>,
 }
 
-/// Fully automated account add: request magic link -> poll Gmail via IMAP ->
-/// extract token -> exchange for extension tokens -> create the account.
+fn job_set(state: &AppState, id: &str, status: Value) {
+    let state = state.clone();
+    let id = id.to_string();
+    tokio::spawn(async move {
+        let mut jobs = state.jobs.lock().await;
+        jobs.insert(id, (std::time::Instant::now(), status));
+        // Prune finished jobs older than 15 minutes.
+        let cutoff = std::time::Instant::now() - std::time::Duration::from_secs(900);
+        jobs.retain(|_, (t, _)| *t > cutoff);
+    });
+}
+
+fn job_err(state: &AppState, id: &str, step: &str, error: String) {
+    job_set(
+        state,
+        id,
+        json!({ "step": step, "done": true, "failed": true, "error": error }),
+    );
+}
+
+/// Fully automated account add (background job): magic link -> IMAP poll ->
+/// token exchange -> account creation. Progress is reported via
+/// GET /api/magic-auto/{id}.
 async fn api_magic_auto(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -640,17 +663,45 @@ async fn api_magic_auto(
         })));
     };
 
-    // 1) Ask uwait to send the magic-link email.
+    let job_id = format!("{:x}{:x}", uwait_simulator::api::now_ms(), fastrand::u64(..));
+    job_set(&state, &job_id, json!({ "step": "queued", "done": false }));
+
+    let st = state.clone();
+    let jid = job_id.clone();
+    tokio::spawn(async move {
+        run_magic_auto(st, jid, email, body.name, body.referral_code, imap_cfg).await;
+    });
+    Ok(Json(json!({ "success": true, "job": job_id })))
+}
+
+async fn run_magic_auto(
+    state: AppState,
+    job_id: String,
+    email: String,
+    name_hint: Option<String>,
+    referral_code: Option<String>,
+    imap_cfg: uwait_simulator::mail::ImapConfig,
+) {
+    // Step 1: ask uwait to email the magic link.
+    job_set(&state, &job_id, json!({ "step": "send", "done": false }));
     if let Err(err) =
-        send_magic_link_req(&state.client, &email, body.referral_code.as_deref()).await
+        send_magic_link_req(&state.client, &email, referral_code.as_deref()).await
     {
-        return Ok(Json(json!({ "success": false, "error": format!("magic link request failed: {err}") })));
+        job_err(&state, &job_id, "send", format!("magic link request failed: {err}"));
+        return;
     }
 
-    // 2) Poll the inbox for up to ~2.5 minutes.
+    // Step 2: poll Gmail for the email addressed to this account.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(150);
     let mut tried = std::collections::HashSet::new();
+    let mut attempt = 0u32;
     loop {
+        attempt += 1;
+        job_set(
+            &state,
+            &job_id,
+            json!({ "step": "wait_email", "done": false, "attempt": attempt }),
+        );
         let cfg = imap_cfg.clone();
         let target = email.clone();
         let scan = tokio::task::spawn_blocking(move || {
@@ -663,18 +714,43 @@ async fn api_magic_auto(
                     if !tried.insert(tok.clone()) {
                         continue;
                     }
+                    // Step 3: exchange the code for extension tokens.
+                    job_set(&state, &job_id, json!({ "step": "exchange", "done": false }));
                     if let Some((at, rt)) =
                         uwait_simulator::api::magic_link_to_pair(&state.client, &tok).await
                     {
-                        tracing::info!("magic-auto: token exchanged for {email}");
-                        return Ok(add_verified_user(
+                        // Step 4: create the account.
+                        job_set(&state, &job_id, json!({ "step": "add_account", "done": false }));
+                        let result = add_verified_user(
                             &state,
-                            body.name.clone(),
+                            name_hint.clone(),
                             Some(at),
                             if rt.is_empty() { None } else { Some(rt) },
                             None,
                         )
-                        .await);
+                        .await;
+                        let v = result.0;
+                        if v.get("success").and_then(|s| s.as_bool()).unwrap_or(false) {
+                            job_set(
+                                &state,
+                                &job_id,
+                                json!({
+                                    "step": "done", "done": true,
+                                    "name": v.get("name").cloned().unwrap_or(json!(null)),
+                                }),
+                            );
+                        } else {
+                            job_err(
+                                &state,
+                                &job_id,
+                                "add_account",
+                                v.get("error")
+                                    .and_then(|e| e.as_str())
+                                    .unwrap_or("failed to add account")
+                                    .to_string(),
+                            );
+                        }
+                        return;
                     }
                 }
             }
@@ -691,10 +767,26 @@ async fn api_magic_auto(
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
 
-    Ok(Json(json!({
-        "success": false,
-        "error": "magic link email not received within 2.5 minutes — check the inbox and try again"
-    })))
+    job_err(
+        &state,
+        &job_id,
+        "wait_email",
+        "magic link email not received within 2.5 minutes — check the inbox and try again"
+            .to_string(),
+    );
+}
+
+async fn api_magic_auto_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers).await?;
+    let jobs = state.jobs.lock().await;
+    match jobs.get(&id) {
+        Some((_, status)) => Ok(Json(status.clone())),
+        None => Ok(Json(json!({ "step": "error", "done": true, "failed": true, "error": "unknown or expired job" }))),
+    }
 }
 
 async fn api_user_remove(
@@ -890,6 +982,7 @@ async fn main() {
         passkeys,
         dashboard_password: Arc::new(dashboard_password),
         instance_name,
+        jobs: Arc::new(Mutex::new(HashMap::new())),
     };
 
     // Event aggregator: user task events -> dashboard state
@@ -931,6 +1024,7 @@ async fn main() {
         .route("/api/users", get(api_users).post(api_user_add))
         .route("/api/magic-link", post(api_magic_link))
         .route("/api/magic-auto", post(api_magic_auto))
+        .route("/api/magic-auto/{id}", get(api_magic_auto_status))
         .route("/api/users/{name}/start", post(api_user_start))
         .route("/api/users/{name}/stop", post(api_user_stop))
         .route("/api/users/{name}/restart", post(api_user_restart))
