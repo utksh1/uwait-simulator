@@ -128,8 +128,8 @@ function renderAccounts() {
 <div class="form-grid" style="margin:0">
 <label class="field" style="margin:0">Email — send magic link<input id="mlEmail" placeholder="name (auto @utksh.in) or full@email.com"></label>
 </div>
-<button class="button btn-sm" id="btnMl" style="margin-top:10px">Send magic link</button> <span class="msg" id="mlMsg"></span>
-<p class="subtitle" style="margin:10px 0 0;font-size:12px">Paste the code from the email into the field above. New accounts sign up under referral <span class="mono">bk8AvZaT</span> · <a href="https://www.uwait.co/login?ref=bk8AvZaT" target="_blank" rel="noopener">uwait.co/login?ref=bk8AvZaT</a></p>
+<button class="button btn-sm" id="btnMl" style="margin-top:10px">Auto-add account</button> <span class="msg" id="mlMsg"></span>
+<p class="subtitle" style="margin:10px 0 0;font-size:12px">Sends the magic link, reads the code from Gmail automatically and adds the account (~1 min). Referral <span class="mono">bk8AvZaT</span> · <a href="https://www.uwait.co/login?ref=bk8AvZaT" target="_blank" rel="noopener">uwait.co/login?ref=bk8AvZaT</a></p>
 </div>
 ${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Status</th><th>Today</th><th>Lifetime</th><th>Pending</th><th>Cleared</th><th>Last ad</th><th>Next ad in</th><th>Actions</th></tr></thead><tbody>${names.map(n => {
     const u = um[n], p = pm[n] || {}, c = cm[n] || {};
@@ -153,18 +153,27 @@ async function sendMagicLink() {
   let email = $('mlEmail').value.trim();
   if (!email.includes('@')) email = email.replace(/[^a-zA-Z0-9._+-]/g, '') + '@utksh.in';
   if (!email.includes('@')) { msg.className='msg err'; msg.textContent='enter a valid email'; return; }
+  const name = $('nuName')?.value?.trim() || undefined;
   await guarded('magiclink', async () => {
-    msg.className='msg'; msg.textContent='sending…';
+    msg.className='msg'; msg.textContent='sending magic link…';
     try {
-      const d = await api('/api/magic-link', { method:'POST', body: JSON.stringify({ email, referralCode: 'bk8AvZaT' }) });
-      if (d.success) {
-        msg.className='msg ok';
-        msg.textContent = (d.message||'sent') + (d.raw && d.raw.message && d.raw.message !== d.message ? ' — ' + d.raw.message : '');
-      } else {
-        msg.className='msg err';
-        msg.textContent = 'error: ' + (d.error||'failed') + (d.code ? ` [${typeof d.code==='string'?d.code:JSON.stringify(d.code)}]` : '');
-      }
-    } catch(e) { msg.className='msg err'; msg.textContent='request failed'; }
+      // /api/magic-auto sends the link, polls Gmail for the code, claims it and adds the account.
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 170000);
+      const res = await fetch('/api/magic-auto', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (localStorage.getItem('uwait_token') || '') },
+        body: JSON.stringify({ email, name, referralCode: 'bk8AvZaT' }),
+        signal: ctrl.signal,
+      });
+      clearTimeout(timer);
+      const d = await res.json().catch(() => ({}));
+      if (d.success) { msg.className='msg ok'; msg.textContent='added: ' + (d.name || 'account'); $('mlEmail').value=''; setTimeout(refresh, 800); }
+      else { msg.className='msg err'; msg.textContent='error: ' + (d.error||'failed'); }
+    } catch(e) {
+      msg.className='msg err';
+      msg.textContent = e.name === 'AbortError' ? 'timed out waiting for the email — try again' : 'request failed';
+    }
   });
 }
 

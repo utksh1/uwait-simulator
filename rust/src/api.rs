@@ -449,6 +449,16 @@ async fn magic_link_verify(client: &reqwest::Client, token: &str) -> Option<Stri
         .map(str::to_string)
 }
 
+/// Full magic-link exchange: verify token -> web access token -> extension
+/// connect -> claim -> (access, refresh) pair. Used by the auto-add flow.
+pub async fn magic_link_to_pair(
+    client: &reqwest::Client,
+    token: &str,
+) -> Option<(String, String)> {
+    let web_at = magic_link_verify(client, token).await?;
+    web_token_to_pair(client, &web_at).await
+}
+
 /// Origin header required by /auth/extension/claim (uwait Chrome extension ID).
 const EXT_ORIGIN: &str = "chrome-extension://dppjboffbjkaegafhibbpnjbcbkbkgkb";
 

@@ -12,6 +12,10 @@ dotenvy = "0.15"
 fastrand = "2"
 hmac = "0.12"
 hex = "0.4"
+imap = { version = "2", default-features = false, features = ["tls"] }
+mailparse = "0.15"
+native-tls = "0.2"
+regex = "1"
 reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

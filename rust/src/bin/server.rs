@@ -491,13 +491,24 @@ async fn api_user_add(
         }
     }
 
+    Ok(add_verified_user(&state, body.name, access_token, refresh_token, body.scale).await)
+}
+
+/// Shared tail of account creation: fetch uwait username, dedupe the name,
+/// persist the profile and start the worker.
+async fn add_verified_user(
+    state: &AppState,
+    name_hint: Option<String>,
+    access_token: Option<String>,
+    refresh_token: Option<String>,
+    scale: Option<u32>,
+) -> Json<Value> {
     // Prefer the real uwait username over a generated label.
     let fetched = match access_token.as_deref() {
         Some(at) => uwait_simulator::api::fetch_username(&state.client, at).await,
         None => None,
     };
-    let base = body
-        .name
+    let base = name_hint
         .clone()
         .or_else(|| fetched.as_deref().map(uwait_simulator::api::sanitize_name))
         .unwrap_or_else(|| {
@@ -524,13 +535,13 @@ async fn api_user_add(
         name,
         access_token,
         refresh_token,
-        scale: body.scale.unwrap_or(3),
+        scale: scale.unwrap_or(3),
         cooldown_ms: None,
         min_visible_ms: None,
     };
     match state.manager.add_account(profile).await {
-        Ok(name) => Ok(Json(json!({ "success": true, "name": name }))),
-        Err(err) => Ok(Json(json!({ "success": false, "error": err }))),
+        Ok(name) => Json(json!({ "success": true, "name": name })),
+        Err(err) => Json(json!({ "success": false, "error": err })),
     }
 }
 
@@ -539,6 +550,43 @@ struct MagicLinkBody {
     email: String,
     #[serde(rename = "referralCode")]
     referral_code: Option<String>,
+}
+
+/// Send a uwait magic-link email. Returns uwait's JSON body on success.
+async fn send_magic_link_req(
+    client: &reqwest::Client,
+    email: &str,
+    referral_code: Option<&str>,
+) -> Result<Value, String> {
+    let mut payload = json!({
+        "email": email,
+        "intendedRole": "user",
+        "locale": "en",
+    });
+    if let Some(rc) = referral_code.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["referralCode"] = json!(rc);
+    }
+    let res = client
+        .post(format!("{}/auth/magic-link", uwait_simulator::api::API_BASE))
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    let body: Value = res.json().await.unwrap_or(json!({}));
+    if status.is_success() {
+        Ok(body)
+    } else {
+        let err = body
+            .get("error")
+            .or_else(|| body.get("message"))
+            .or_else(|| body.get("code"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("HTTP {status}"));
+        Err(format!("{err}{}", body.get("code").and_then(|c| c.as_str()).map(|c| format!(" [{c}]")).unwrap_or_default()))
+    }
 }
 
 /// Proxy uwait's magic-link request so new accounts can be paired from the UI.
@@ -552,49 +600,101 @@ async fn api_magic_link(
     if !email.contains('@') {
         return Ok(Json(json!({ "success": false, "error": "valid email required" })));
     }
-    let mut payload = json!({
-        "email": email,
-        "intendedRole": "user",
-        "locale": "en",
-    });
-    if let Some(rc) = body.referral_code.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        payload["referralCode"] = json!(rc);
+    match send_magic_link_req(&state.client, email, body.referral_code.as_deref()).await {
+        Ok(body) => {
+            let msg = body
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| "magic link sent".to_string());
+            Ok(Json(json!({ "success": true, "message": msg, "raw": body })))
+        }
+        Err(err) => Ok(Json(json!({ "success": false, "error": err }))),
     }
-    match state
-        .client
-        .post(format!("{}/auth/magic-link", uwait_simulator::api::API_BASE))
-        .json(&payload)
-        .send()
-        .await
+}
+
+#[derive(serde::Deserialize)]
+struct MagicAutoBody {
+    email: String,
+    name: Option<String>,
+    #[serde(rename = "referralCode")]
+    referral_code: Option<String>,
+}
+
+/// Fully automated account add: request magic link -> poll Gmail via IMAP ->
+/// extract token -> exchange for extension tokens -> create the account.
+async fn api_magic_auto(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MagicAutoBody>,
+) -> Result<Json<Value>, StatusCode> {
+    check_auth(&state, &headers).await?;
+    let email = body.email.trim().to_lowercase();
+    if !email.contains('@') {
+        return Ok(Json(json!({ "success": false, "error": "valid email required" })));
+    }
+    let Some(imap_cfg) = uwait_simulator::mail::load_imap_config() else {
+        return Ok(Json(json!({
+            "success": false,
+            "error": "imap.toml not configured on the server"
+        })));
+    };
+
+    // 1) Ask uwait to send the magic-link email.
+    if let Err(err) =
+        send_magic_link_req(&state.client, &email, body.referral_code.as_deref()).await
     {
-        Ok(res) => {
-            let status = res.status();
-            let body: Value = res.json().await.unwrap_or(json!({}));
-            if status.is_success() {
-                let msg = body
-                    .get("message")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "magic link sent".to_string());
-                Ok(Json(json!({ "success": true, "message": msg, "raw": body })))
-            } else {
-                let err = body
-                    .get("error")
-                    .or_else(|| body.get("message"))
-                    .or_else(|| body.get("code"))
-                    .map(|v| v.as_str().unwrap_or("").to_string())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| format!("HTTP {status}"));
-                Ok(Json(json!({
-                    "success": false,
-                    "error": err,
-                    "code": body.get("code").cloned().unwrap_or(json!(null)),
-                    "raw": body,
-                })))
+        return Ok(Json(json!({ "success": false, "error": format!("magic link request failed: {err}") })));
+    }
+
+    // 2) Poll the inbox for up to ~2.5 minutes.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(150);
+    let mut tried = std::collections::HashSet::new();
+    loop {
+        let cfg = imap_cfg.clone();
+        let target = email.clone();
+        let scan = tokio::task::spawn_blocking(move || {
+            uwait_simulator::mail::scan_for_magic_tokens(&cfg, &target)
+        })
+        .await;
+        match scan {
+            Ok(Ok(tokens)) => {
+                for tok in tokens {
+                    if !tried.insert(tok.clone()) {
+                        continue;
+                    }
+                    if let Some((at, rt)) =
+                        uwait_simulator::api::magic_link_to_pair(&state.client, &tok).await
+                    {
+                        tracing::info!("magic-auto: token exchanged for {email}");
+                        return Ok(add_verified_user(
+                            &state,
+                            body.name.clone(),
+                            Some(at),
+                            if rt.is_empty() { None } else { Some(rt) },
+                            None,
+                        )
+                        .await);
+                    }
+                }
+            }
+            Ok(Err(err)) => {
+                tracing::debug!("magic-auto: imap scan failed: {err}");
+            }
+            Err(err) => {
+                tracing::warn!("magic-auto: imap scan task failed: {err}");
             }
         }
-        Err(e) => Ok(Json(json!({ "success": false, "error": e.to_string() }))),
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
+
+    Ok(Json(json!({
+        "success": false,
+        "error": "magic link email not received within 2.5 minutes — check the inbox and try again"
+    })))
 }
 
 async fn api_user_remove(
@@ -830,6 +930,7 @@ async fn main() {
         .route("/api/metrics", get(api_metrics))
         .route("/api/users", get(api_users).post(api_user_add))
         .route("/api/magic-link", post(api_magic_link))
+        .route("/api/magic-auto", post(api_magic_auto))
         .route("/api/users/{name}/start", post(api_user_start))
         .route("/api/users/{name}/stop", post(api_user_stop))
         .route("/api/users/{name}/restart", post(api_user_restart))
