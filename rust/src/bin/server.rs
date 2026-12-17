@@ -484,7 +484,7 @@ async fn api_user_add(
                 } else {
                     return Ok(Json(json!({
                         "success": false,
-                        "error": "token rejected by uwait — not a valid refresh token, web token, or claim code"
+                        "error": "token rejected by uwait — not a valid refresh token, web token, magic link, or claim code (check server logs for which step failed)"
                     })));
                 }
             }
@@ -567,13 +567,32 @@ async fn api_magic_link(
         .send()
         .await
     {
-        Ok(res) if res.status().is_success() => {
-            Ok(Json(json!({ "success": true, "message": "magic link sent — check the inbox" })))
+        Ok(res) => {
+            let status = res.status();
+            let body: Value = res.json().await.unwrap_or(json!({}));
+            if status.is_success() {
+                let msg = body
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "magic link sent".to_string());
+                Ok(Json(json!({ "success": true, "message": msg, "raw": body })))
+            } else {
+                let err = body
+                    .get("error")
+                    .or_else(|| body.get("message"))
+                    .or_else(|| body.get("code"))
+                    .map(|v| v.as_str().unwrap_or("").to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| format!("HTTP {status}"));
+                Ok(Json(json!({
+                    "success": false,
+                    "error": err,
+                    "code": body.get("code").cloned().unwrap_or(json!(null)),
+                    "raw": body,
+                })))
+            }
         }
-        Ok(res) => Ok(Json(json!({
-            "success": false,
-            "error": format!("uwait rejected request (HTTP {})", res.status())
-        }))),
         Err(e) => Ok(Json(json!({ "success": false, "error": e.to_string() }))),
     }
 }

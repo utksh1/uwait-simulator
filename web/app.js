@@ -157,8 +157,13 @@ async function sendMagicLink() {
     msg.className='msg'; msg.textContent='sending…';
     try {
       const d = await api('/api/magic-link', { method:'POST', body: JSON.stringify({ email, referralCode: 'bk8AvZaT' }) });
-      if (d.success) { msg.className='msg ok'; msg.textContent=d.message||'sent'; }
-      else { msg.className='msg err'; msg.textContent='error: ' + (d.error||'failed'); }
+      if (d.success) {
+        msg.className='msg ok';
+        msg.textContent = (d.message||'sent') + (d.raw && d.raw.message && d.raw.message !== d.message ? ' — ' + d.raw.message : '');
+      } else {
+        msg.className='msg err';
+        msg.textContent = 'error: ' + (d.error||'failed') + (d.code ? ` [${typeof d.code==='string'?d.code:JSON.stringify(d.code)}]` : '');
+      }
     } catch(e) { msg.className='msg err'; msg.textContent='request failed'; }
   });
 }

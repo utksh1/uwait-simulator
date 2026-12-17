@@ -396,23 +396,40 @@ pub async fn resolve_tokens(
 
     // 1) Refresh token
     if let Some((at, rt)) = refresh_tokens(client, raw).await {
+        tracing::info!("resolve_tokens: refresh token accepted");
         return Some((at, rt.unwrap_or_else(|| raw.to_string())));
     }
+    tracing::debug!("resolve_tokens: not a refresh token, trying claim code");
 
     // 2) One-time extension claim code
     if let Some(pair) = claim_tokens(client, raw).await {
+        tracing::info!("resolve_tokens: claim code accepted");
         return Some(pair);
     }
+    tracing::debug!("resolve_tokens: not a claim code, trying magic link");
 
     // 3) Magic-link sign-in token -> web access token -> connect -> claim
     if let Some(web_at) = magic_link_verify(client, raw).await {
+        tracing::info!("resolve_tokens: magic link verified, exchanging for extension tokens");
         if let Some(pair) = web_token_to_pair(client, &web_at).await {
             return Some(pair);
         }
+        tracing::warn!("resolve_tokens: magic link ok but connect/claim failed");
+    } else {
+        tracing::debug!("resolve_tokens: not a magic link, trying web bearer");
     }
 
     // 4) Web bearer token -> extension connect -> claim code -> tokens
-    web_token_to_pair(client, raw).await
+    match web_token_to_pair(client, raw).await {
+        Some(pair) => {
+            tracing::info!("resolve_tokens: web bearer accepted");
+            Some(pair)
+        }
+        None => {
+            tracing::warn!("resolve_tokens: all credential types rejected");
+            None
+        }
+    }
 }
 
 /// Exchange a magic-link token for a web access token.
