@@ -126,7 +126,7 @@ function renderAccounts() {
 </div>
 <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border)">
 <div class="form-grid" style="margin:0">
-<label class="field" style="margin:0">Email — send magic link<input id="mlEmail" placeholder="new account email"></label>
+<label class="field" style="margin:0">Email — send magic link<input id="mlEmail" placeholder="name (auto @utksh.in) or full@email.com"></label>
 </div>
 <button class="button btn-sm" id="btnMl" style="margin-top:10px">Send magic link</button> <span class="msg" id="mlMsg"></span>
 <p class="subtitle" style="margin:10px 0 0;font-size:12px">Paste the code from the email into the field above. New accounts sign up under referral <span class="mono">bk8AvZaT</span> · <a href="https://www.uwait.co/login?ref=bk8AvZaT" target="_blank" rel="noopener">uwait.co/login?ref=bk8AvZaT</a></p>
@@ -150,7 +150,8 @@ ${names.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Sta
 
 async function sendMagicLink() {
   const msg = $('mlMsg');
-  const email = $('mlEmail').value.trim();
+  let email = $('mlEmail').value.trim();
+  if (!email.includes('@')) email = email.replace(/[^a-zA-Z0-9._+-]/g, '') + '@utksh.in';
   if (!email.includes('@')) { msg.className='msg err'; msg.textContent='enter a valid email'; return; }
   await guarded('magiclink', async () => {
     msg.className='msg'; msg.textContent='sending…';
